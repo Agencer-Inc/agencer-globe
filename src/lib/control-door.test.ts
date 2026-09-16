@@ -6,6 +6,7 @@
 // own stub is not a test (Law 31).
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_ACTIVE_LAYERS } from './layers-catalog';
 import {
   ControlQueue,
   DEFAULT_ALLOWED_ORIGINS,
@@ -22,13 +23,14 @@ import {
   parseAllowedOrigins,
   planVerb,
   shapeProblems,
+  VIEW_LAYERS,
 } from './control-door';
 
 const PARENT = 'https://app.example.test';
 
 /** Every layer key the app really has, abbreviated to the ones under test. */
 const ctx = (over: Partial<DoorContext> = {}): DoorContext => ({
-  knownLayerIds: ['flights', 'maritime', 'cctv', 'terrain_3d', 'terrain_elevation', 'cf_outages'],
+  knownLayerIds: ['flights', 'maritime', 'cctv', 'day_night', 'terrain_3d', 'terrain_elevation', 'cf_outages'],
   capabilities: { cloudflare: false },
   cameraIds: new Set(['il-israel-multicam', 'nl-a10-west']),
   ...over,
@@ -614,10 +616,12 @@ describe('set_layers only — the anti-overload scope', () => {
     const got = planVerb(msg({ verb: 'set_layers', only: ['flights'] }), true, ctx());
     expect(got.outcome).toBe('apply');
     if (got.outcome !== 'apply') return;
+    // day_night and the terrain pair are absent: they are how the map LOOKS,
+    // not what is on it, and `only` does not govern them.
     expect(got.command).toEqual({
       verb: 'set_layers',
       on: ['flights'],
-      off: ['maritime', 'cctv', 'terrain_3d', 'terrain_elevation', 'cf_outages'],
+      off: ['maritime', 'cctv', 'cf_outages'],
     });
   });
 
@@ -628,7 +632,7 @@ describe('set_layers only — the anti-overload scope', () => {
     expect(got.outcome).toBe('apply');
     if (got.outcome !== 'apply' || got.command.verb !== 'set_layers') return;
     expect(got.command.on).toEqual([]);
-    expect(got.command.off).toEqual(ctx().knownLayerIds);
+    expect(got.command.off).toEqual(['flights', 'maritime', 'cctv', 'cf_outages']);
   });
 
   /* Two scopes cannot both be the answer — the rule query.ts applies to
@@ -673,10 +677,35 @@ describe('set_layers only — the anti-overload scope', () => {
     expect(got.ack.changed).toEqual({
       only: ['flights'],
       on: ['flights'],
-      off: ['maritime', 'cctv', 'terrain_3d', 'terrain_elevation', 'cf_outages'],
+      off: ['maritime', 'cctv', 'cf_outages'],
     });
   });
 
+  /* THE FAULT THIS RULE WAS CUT FOR, measured on the rig: every brain command
+     swept the day/night shading off with the data, and no command ever turned
+     it back, so the operator's setting looked broken rather than overridden. */
+  it('leaves the view layers alone, even when clearing everything', () => {
+    const got = planVerb(msg({ verb: 'set_layers', only: [] }), true, ctx());
+    if (got.outcome !== 'apply' || got.command.verb !== 'set_layers') throw new Error('expected a set');
+    for (const view of ['day_night', 'terrain_3d', 'terrain_elevation']) {
+      expect(got.command.off, view).not.toContain(view);
+    }
+  });
+
+  /* Exempt from the SWEEP, never from control. A caller that names one still
+     gets it, in both directions. */
+  it('still turns a view layer on when only names it', () => {
+    const got = planVerb(msg({ verb: 'set_layers', only: ['day_night'] }), true, ctx());
+    if (got.outcome !== 'apply' || got.command.verb !== 'set_layers') throw new Error('expected a set');
+    expect(got.command.on).toEqual(['day_night']);
+  });
+
+  it('and off when on/off names it', () => {
+    const got = planVerb(msg({ verb: 'set_layers', off: ['day_night'] }), true, ctx());
+    if (got.outcome !== 'apply' || got.command.verb !== 'set_layers') throw new Error('expected a set');
+    expect(got.command.off).toEqual(['day_night']);
+  });
+
   it('leaves plain on/off exactly as they were', () => {
     const got = planVerb(msg({ verb: 'set_layers', on: ['flights'], off: ['cctv'] }), true, ctx());
     expect(got.outcome).toBe('apply');
@@ -796,5 +825,17 @@ describe('the composing verbs obey the door the rest do', () => {
     expect(queue.push(first)).toBe(true);
     expect(queue.push(second)).toBe(true);
     expect(queue.drain()).toEqual([first, second]);
+  });
+});
+
+/* The exempt list is hand-kept beside LAYER_REQUIREMENTS, for the same reason:
+   this module's imports are three pure files and the catalogue drags the paint
+   path with it. Hand-kept means it can rot, so it is pinned against the
+   catalogue HERE, where importing it costs nothing. */
+describe('the view layers are real layers', () => {
+  it('every exempt id exists in the layer state the door validates against', () => {
+    for (const id of VIEW_LAYERS) {
+      expect(Object.keys(DEFAULT_ACTIVE_LAYERS), id).toContain(id);
+    }
   });
 });

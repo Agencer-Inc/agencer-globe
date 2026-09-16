@@ -82,6 +82,29 @@ export const LAYER_REQUIREMENTS: Readonly<Record<string, string>> = {
   cf_attacks: 'cloudflare',
 };
 
+/**
+ * Layers `only` DOES NOT GOVERN, because they are how the map LOOKS rather
+ * than what is ON it.
+ *
+ * `only` exists so that "show me the power stations in Poland" draws the power
+ * stations and nothing competing with them. The day/night terminator competes
+ * with nothing — it is shading — and the terrain layers are a rendering mode
+ * the operator chose, not an answer to a previous question. Sweeping them off
+ * with the data cost exactly that on the rig: every brain command silently
+ * turned the night shading off, and no command ever turned it back, so the
+ * setting looked broken rather than overridden.
+ *
+ * They remain fully controllable — `on` and `off` name them like any other
+ * layer, and the panel's own toggles are untouched. What changed is that a
+ * caller narrowing the DATA no longer restyles the map as a side effect.
+ *
+ * Duplicated here rather than imported from layers-catalog.ts for the reason
+ * LAYER_REQUIREMENTS is (:73-77): this module's import list is deliberately
+ * three pure files, and the catalogue drags the paint path with it. The
+ * catalogue's own test pins that every id here is real.
+ */
+export const VIEW_LAYERS: readonly string[] = ['day_night', 'terrain_3d', 'terrain_elevation'];
+
 export type Projection = 'globe' | 'mercator';
 
 export type ControlVerb =
@@ -443,7 +466,9 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
            third mode. The apply path then keeps exactly one way to change a
            layer, and the ack reports the ids that actually moved rather than
            the shorthand that was typed — which is what "what changed" means. */
-        const off = ctx.knownLayerIds.filter((layerId) => !wanted.includes(layerId));
+        const off = ctx.knownLayerIds.filter(
+          (layerId) => !wanted.includes(layerId) && !VIEW_LAYERS.includes(layerId),
+        );
         return {
           outcome: 'apply',
           command: { verb: name, on: wanted, off },
