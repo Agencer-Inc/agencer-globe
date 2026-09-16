@@ -427,6 +427,41 @@ html:has(.docs-root) body {
 }
 
 /* ═══════════════════════════════════════════════════════════════
+   THE CHROME SWITCH
+   ═══════════════════════════════════════════════════════════════
+
+   One rule hides every overlay on the page, and it is written as DEFAULT-DENY
+   on purpose. page.tsx renders the map and some twenty panels as flat siblings
+   of one <main>; a rule that listed them would have to be edited every time a
+   panel is added, and the panel that got forgotten would be the one that ruins
+   a clean frame. So the rule hides ALL direct children and the few that must
+   survive say so themselves with data-chrome-keep — the map surface and the
+   toggle that turns this back on.
+
+   Direct children only (`>`), which is what makes it safe: a panel's own
+   internals are never reached, so nothing here can fight a panel's own layout.
+   Note that OsirisMap returns a FRAGMENT, so its overlays (the zoom pad, the
+   CCTV and news previews, the satellite card) are direct children of <main>
+   too and this rule governs them without a prop having to be threaded down.
+
+   `display:none`, not opacity or visibility: a hidden panel must not eat
+   pointer events over the map. It stays MOUNTED and keeps polling — this is a
+   visual switch, not a lifecycle one. */
+
+main[data-chrome="hidden"] > *:not([data-chrome-keep]) { display: none !important; }
+
+/* AND THE SAME RULE ONE LEVEL UP, because six panels escape <main> entirely.
+   LiveAlerts, MarketsPanel, OsintPanel, SpaceCam, StyleStudio and WorldRemote
+   each createPortal(content, document.body) when expanded to full screen — a
+   portal is a DOM move, so those nodes are siblings of <main>, not descendants,
+   and the rule above cannot see them. Without this, opening Markets full-screen
+   and then hiding the chrome would leave a full-screen panel over the globe.
+
+   <main> is the page, and everything else body holds is either a portal or a
+   framework script; hiding a script changes nothing. */
+body[data-chrome="hidden"] > *:not(main) { display: none !important; }
+
+/* ═══════════════════════════════════════════════════════════════
    RESPONSIVE BREAKPOINTS
    ═══════════════════════════════════════════════════════════════ */
 

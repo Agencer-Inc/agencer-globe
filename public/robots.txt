@@ -1,17 +1,7 @@
-# Osiris Global Intelligence Platform
-# https://osirisai.live
+# This surface is an embedded helper, not a public page. It is framed by
+# another application and has nothing a crawler should hold. The noindex in
+# src/app/layout.tsx says the same thing to anything that reads the page
+# itself; this says it before the fetch.
 
 User-agent: *
-Allow: /
-Disallow: /api/
-Disallow: /api/scanner
-Disallow: /api/osint/*
-
-# Allow search engines to index the main page
-Allow: /api/health
-
-# Sitemap
-Sitemap: https://osirisai.live/sitemap.xml
-
-# Crawl-delay for respectful indexing
-Crawl-delay: 10
+Disallow: /

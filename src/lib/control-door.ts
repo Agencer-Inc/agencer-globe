@@ -2,10 +2,10 @@
  * OSIRIS — the remote-control door.
  *
  * A parent web app drives this globe without a reload by posting messages at
- * the window. Six verbs: set layers, fly to a coordinate, set the projection,
- * open a camera, draw a shape, clear the shapes. Every accepted verb answers
- * with an ack naming what changed; every rejected one answers with a refusal
- * named in words.
+ * the window. Eight verbs: set layers, fly to a coordinate, fit a bounding box,
+ * set the projection, show or hide the chrome, open a camera, draw a shape,
+ * clear the shapes. Every accepted verb answers with an ack naming what
+ * changed; every rejected one answers with a refusal named in words.
  *
  * EVERY VERB HERE PERFORMS. None of them answers a question, and an ack says
  * what CHANGED rather than what is there — so "how far is that?" and "what is
@@ -18,10 +18,11 @@
  *   2. the sender's origin is on the allowlist (NEXT_PUBLIC_CONTROL_ORIGINS)
  *
  * Nothing here touches React or the DOM except installControlDoor, and nothing
- * here imports from next/server or node:*. Its only imports are geo.ts and
- * draw.ts, which are pure and import nothing beyond each other — so the draw
- * verb validates against draw.ts's OWN minimums rather than a second copy of
- * them, without dragging a server into the client bundle.
+ * here imports from next/server or node:*. Its only imports are geo.ts, draw.ts
+ * and earth/places.ts, all three of which are pure and import nothing of their
+ * own — so the draw verb validates against draw.ts's OWN minimums and fit_bounds
+ * against the earth server's OWN box rules, rather than second copies of either,
+ * and without dragging a server into the client bundle.
  * The module is isomorphic on purpose:
  * next.config.ts reads the same allowlist to build the CSP frame-ancestors
  * header, so the browser's framing policy and this origin check are always the
@@ -46,6 +47,7 @@
 
 import { lngLatProblems } from './geo';
 import { minPoints, type DrawMode } from './draw';
+import { bboxProblems, type Bbox } from './earth/places';
 
 /** URL query flag that arms the door. Absent -> no listener is ever installed. */
 export const CONTROL_FLAG = 'control';
@@ -85,7 +87,9 @@ export type Projection = 'globe' | 'mercator';
 export type ControlVerb =
   | 'set_layers'
   | 'fly_to'
+  | 'fit_bounds'
   | 'set_projection'
+  | 'set_chrome'
   | 'open_camera'
   | 'draw_shape'
   | 'clear_shapes';
@@ -109,6 +113,7 @@ export type RefusalReason =
   | 'unknown_layer'
   | 'layer_unavailable'
   | 'invalid_coordinates'
+  | 'invalid_bounds'
   | 'invalid_projection'
   | 'unknown_camera'
   | 'camera_catalogue_not_ready'
@@ -134,10 +139,29 @@ export type Ack =
       detail: string;
     };
 
+/**
+ * The most a caller may ask the camera to zoom in when FITTING a box.
+ *
+ * A box can be arbitrarily small — one power station's extent is metres across
+ * — and fitting it exactly would put the camera at street level looking at a
+ * single dot with no context around it. The renderer's own route framing caps
+ * at 15 for the same reason (OsirisMap.tsx:2650), so this door offers the same
+ * ceiling as an option and defaults to it rather than inventing a second rule.
+ */
+export const FIT_MAX_ZOOM = 15;
+
+/** Pixels of breathing room left around a fitted box. The renderer's route
+ *  framing uses 90; a caller may ask for less, never for a negative. */
+export const FIT_PADDING = 90;
+
 export type Command =
   | { verb: 'set_layers'; on: string[]; off: string[] }
+  /** `only` is EXCLUSIVE of on/off and is resolved to them by the door, so the
+   *  React side keeps exactly one way to apply a layer change. See planVerb. */
   | { verb: 'fly_to'; lat: number; lng: number; zoom?: number }
+  | { verb: 'fit_bounds'; bbox: Bbox; padding: number; maxZoom: number }
   | { verb: 'set_projection'; projection: Projection; clearTerrain: boolean }
+  | { verb: 'set_chrome'; visible: boolean }
   | { verb: 'open_camera'; cameraId: string }
   /**
    * The SAME shape a human draw produces: a DrawResult in all but name, handed
@@ -253,7 +277,8 @@ function refusal(
 }
 
 const VERBS: readonly string[] = [
-  'set_layers', 'fly_to', 'set_projection', 'open_camera', 'draw_shape', 'clear_shapes',
+  'set_layers', 'fly_to', 'fit_bounds', 'set_projection', 'set_chrome',
+  'open_camera', 'draw_shape', 'clear_shapes',
 ];
 
 const DRAW_MODES: readonly DrawMode[] = ['polygon', 'rectangle', 'circle', 'line'];
@@ -359,7 +384,7 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
     case 'set_layers': {
       // A non-array `on` used to collapse to [] and be acked ok, so a caller
       // that sent a bare string got "changed nothing" reported as success.
-      for (const field of ['on', 'off'] as const) {
+      for (const field of ['on', 'off', 'only'] as const) {
         if (message[field] !== undefined && !Array.isArray(message[field])) {
           return {
             outcome: 'refuse',
@@ -368,6 +393,64 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
           };
         }
       }
+
+      /* ── `only`: the anti-overload scope ──
+         "Show me the power stations in Poland" means the power stations and
+         NOTHING else, and expressing that with on/off alone would make the
+         caller enumerate the other thirty-three ids — which means the caller
+         would have to KNOW them, and would be wrong the day a layer is added.
+         The vocabulary lives here (ctx.knownLayerIds is the app's live layer
+         state), so the scope belongs here too.
+
+         EXCLUSIVE of on/off, and refused rather than merged, for the reason
+         query.ts:217 refuses `place` alongside `bbox`: two scopes cannot both
+         be the answer, and picking one silently makes the other a no-op the
+         caller is never told about.
+
+         `only: []` is legal and means EVERY LAYER OFF — a bare globe. That is
+         a real request ("clear it"), and an empty array is the honest spelling
+         of it; refusing it would leave no way to ask. */
+      const hasOnly = message.only !== undefined;
+      if (hasOnly && (message.on !== undefined || message.off !== undefined)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'malformed', 'only is exclusive of on/off: two scopes cannot both be the answer'),
+          deliverAck: true,
+        };
+      }
+
+      if (hasOnly) {
+        const unknownOnly = badLayerId(message.only, ctx.knownLayerIds);
+        if (unknownOnly !== null) {
+          return {
+            outcome: 'refuse',
+            ack: refusal(id, name, 'unknown_layer', `no such layer: ${unknownOnly}`),
+            deliverAck: true,
+          };
+        }
+        const wanted = asIdList(message.only);
+        for (const layer of wanted) {
+          const needs = LAYER_REQUIREMENTS[layer];
+          if (needs && !ctx.capabilities[needs]) {
+            return {
+              outcome: 'refuse',
+              ack: refusal(id, name, 'layer_unavailable', `${layer} needs the ${needs} capability, which this deployment has not configured`),
+              deliverAck: true,
+            };
+          }
+        }
+        /* Resolved to on/off HERE rather than handed to the React side as a
+           third mode. The apply path then keeps exactly one way to change a
+           layer, and the ack reports the ids that actually moved rather than
+           the shorthand that was typed — which is what "what changed" means. */
+        const off = ctx.knownLayerIds.filter((layerId) => !wanted.includes(layerId));
+        return {
+          outcome: 'apply',
+          command: { verb: name, on: wanted, off },
+          ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { only: wanted, on: wanted, off } },
+        };
+      }
+
       const on = asIdList(message.on);
       const off = asIdList(message.off);
       const unknown = badLayerId(message.on, ctx.knownLayerIds) ?? badLayerId(message.off, ctx.knownLayerIds);
@@ -432,6 +515,57 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
       };
     }
 
+    case 'fit_bounds': {
+      /* WHY THIS IS NOT A ZOOM ON fly_to.
+         A caller that knows WHERE a thing is rarely knows how far to zoom to
+         see it: Poland and one power station inside Poland are the same point
+         at two wildly different scales, and fly_to's absent zoom is a fixed
+         number either way. A box carries its own scale, so the camera can be
+         framed correctly without the caller doing trigonometry it has no
+         business doing. The earth server already answers in boxes — a resolved
+         place and a query answer both carry one — so this verb takes exactly
+         what the query door already hands back. */
+      const problems = bboxProblems(message.bbox);
+      if (problems.length) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_bounds', problems.join('; ')),
+          deliverAck: true,
+        };
+      }
+
+      /* Both optional, and BOTH refused when sent wrong rather than clamped.
+         Clamping would ack `ok` for a frame the caller did not ask for, which
+         is the quiet success set_layers had to be fixed for. */
+      const { padding, maxZoom } = message as { padding?: unknown; maxZoom?: unknown };
+      if (padding !== undefined && (typeof padding !== 'number' || !Number.isFinite(padding) || padding < 0)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_bounds', `padding must be a finite number of pixels, 0 or more, got ${String(padding)}`),
+          deliverAck: true,
+        };
+      }
+      if (maxZoom !== undefined && (typeof maxZoom !== 'number' || !Number.isFinite(maxZoom) || maxZoom < 0 || maxZoom > 24)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_bounds', `maxZoom must be a finite number in 0..24, got ${String(maxZoom)}`),
+          deliverAck: true,
+        };
+      }
+
+      const bbox = message.bbox as Bbox;
+      const usePadding = padding === undefined ? FIT_PADDING : padding;
+      const useMaxZoom = maxZoom === undefined ? FIT_MAX_ZOOM : maxZoom;
+      return {
+        outcome: 'apply',
+        command: { verb: name, bbox, padding: usePadding, maxZoom: useMaxZoom },
+        ack: {
+          v: PROTOCOL, ok: true, id, verb: name,
+          changed: { bbox, padding: usePadding, maxZoom: useMaxZoom },
+        },
+      };
+    }
+
     case 'set_projection': {
       const projection = message.projection;
       if (projection !== 'globe' && projection !== 'mercator') {
@@ -449,6 +583,31 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
         outcome: 'apply',
         command: { verb: name, projection, clearTerrain },
         ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { projection, clearTerrain } },
+      };
+    }
+
+    case 'set_chrome': {
+      /* The panels are the page's own furniture, not its data, so this verb
+         sits beside set_layers rather than inside it: "hide the clutter" and
+         "show only this layer" are different asks and a caller regularly wants
+         one without the other.
+
+         A boolean and nothing else — no 'toggle'. A toggle's result depends on
+         a state the caller cannot see, so two callers racing would each get an
+         ack saying `visible` and disagree about which. An absolute is the only
+         spelling whose ack is true for everyone. */
+      const visible = message.visible;
+      if (typeof visible !== 'boolean') {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'malformed', `set_chrome takes visible: true or false, got ${typeof visible}`),
+          deliverAck: true,
+        };
+      }
+      return {
+        outcome: 'apply',
+        command: { verb: name, visible },
+        ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { visible } },
       };
     }
 

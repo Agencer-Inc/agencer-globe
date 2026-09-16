@@ -1,27 +1,35 @@
-<div align="center">
+# Globe
 
-# ⬡ OSIRIS
+A real-time globe surface: live flight tracking, CCTV networks, earthquake
+monitoring, conflict-zone mapping and news feeds rendered on one GPU-accelerated
+map. It runs standalone, and it is also driven from another application over a
+postMessage control door (see **Remote control** below) — which is its main job
+here: a surface an answer gets performed on, rather than a dashboard to read.
 
-### Open Source Intelligence & Reconnaissance Integrated System
-
-[![Live Demo](https://img.shields.io/badge/osirisai.live-00E5FF?style=for-the-badge&logo=vercel&logoColor=white)](https://osirislive.app)
-[![Support OSIRIS](https://img.shields.io/badge/Support_Project-Patreon-FF424D?style=for-the-badge&logo=patreon&logoColor=white)](https://www.patreon.com/posts/159077425)
 [![Next.js](https://img.shields.io/badge/Next.js-16-black?style=for-the-badge&logo=next.js)](https://nextjs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://typescriptlang.org)
 [![MapLibre](https://img.shields.io/badge/MapLibre_GL-GPU_Rendered-396CB2?style=for-the-badge)](https://maplibre.org)
 [![License](https://img.shields.io/badge/License-MIT-D4AF37?style=for-the-badge)](LICENSE)
 
-**A real-time global intelligence dashboard that aggregates live flight tracking, CCTV networks, earthquake monitoring, conflict zone mapping, and 24/7 news feeds into a single GPU-accelerated interface.**
+## Attribution
 
-[Live Demo](https://osirisai.live) · [Report Bug](https://github.com/simplifaisoul/osiris/issues) · [Request Feature](https://github.com/simplifaisoul/osiris/issues) · [Join Discord](https://discord.gg/umBykEpb98)
+This project is derived from **Osiris** by simplifaisoul
+(<https://github.com/simplifaisoul/osiris>), used under the MIT Licence. The
+original copyright notice and licence text are retained verbatim in
+[LICENSE](LICENSE), which is what that licence asks for.
 
-</div>
+The MIT Licence covers the *code*. It does not grant the upstream project's
+**name, wordmark or domain**, so none of those appear anywhere this application
+renders — no product name, no mark, no links to their site or shop. Identifiers
+that are internal and load-bearing still read `osiris` (the `x-osiris-user`
+request header, the `[OSIRIS]` log prefix, `OSIRIS_LAYERS`, the `osiris-*` CSS
+classes, the `osiris-3d-buildings` map layer id). Those are contracts, not
+branding: renaming them would break callers and change nothing a user sees.
 
----
 
 ## Overview
 
-Osiris is a production-grade OSINT platform that provides situational awareness across multiple intelligence domains. Built with Next.js 16 and MapLibre GL, every data point is rendered via WebGL for 60fps performance even with thousands of concurrent entities on-screen.
+This is a production-grade OSINT platform that provides situational awareness across multiple intelligence domains. Built with Next.js 16 and MapLibre GL, every data point is rendered via WebGL for 60fps performance even with thousands of concurrent entities on-screen.
 
 ### Key Capabilities
 
@@ -47,7 +55,7 @@ Osiris is a production-grade OSINT platform that provides situational awareness 
 
 ```
 ┌─────────────────────────────────────────────────┐
-│                  OSIRIS CLIENT                   │
+│                  GLOBE CLIENT                    │
 │  ┌──────────┐  ┌──────────┐  ┌───────────────┐ │
 │  │ MapLibre  │  │  HUD     │  │  RECON Toolkit│ │
 │  │  GL (GPU) │  │ Panels   │  │  Port Scan    │ │
@@ -168,7 +176,7 @@ editing the compose file.
 
 ### Environment Variables
 
-OSIRIS works **partially without any API keys** — all core feeds use public,
+This app works **partially without any API keys** — all core feeds use public,
 keyless sources. Copy [`.env.template`](.env.template) to `.env` and set only
 what you need:
 
@@ -243,21 +251,31 @@ image will already have been built with the default. Pass it as a build arg or
 build the image with it exported. Say it out loud because the failure is quiet:
 the door simply never opens.
 
-### The four verbs
+### The eight verbs
 
 Post `{ v: 1, id, verb, ... }`. Every field below is required unless marked.
 
 | Verb | Payload | Does |
 |---|---|---|
-| `set_layers` | `on: string[]`, `off: string[]` (either may be omitted) | Toggles layers by id |
-| `fly_to` | `lat`, `lng`, `zoom` (optional, 0-24) | Moves the camera |
+| `set_layers` | `on: string[]`, `off: string[]` (either may be omitted), **or** `only: string[]` | Toggles layers by id. `only` is exclusive of `on`/`off` and means *exactly these, everything else off*; `only: []` clears the globe |
+| `fly_to` | `lat`, `lng`, `zoom` (optional, 0-24) | Moves the camera. Absent `zoom` keeps the current one |
+| `fit_bounds` | `bbox: [west, south, east, north]`, `padding` (optional px, default 90), `maxZoom` (optional 0-24, default 15) | Frames a box, so the scale comes from the thing being shown rather than from a guessed zoom |
 | `set_projection` | `projection: "globe" \| "mercator"` | Switches the surface; mercator also clears the terrain layers, as every other route to it does |
+| `set_chrome` | `visible: boolean` | Shows or hides every panel on the page at once. An absolute, never a toggle |
 | `open_camera` | `cameraId: string` | Opens that CCTV feed and flies to it at zoom 13 |
+| `draw_shape` | `kind: "polygon" \| "rectangle" \| "circle" \| "line"`, `coords: [lng, lat][]`, `name` (optional) | Draws the same shape a hand would have drawn |
+| `clear_shapes` | — | Removes every drawn shape and the selection |
 
 `fly_to` takes **coordinates only**. The door does not geocode: resolving a
 place name is a 20-second worst case against an external service, and the
 caller already knows where it is pointing. Resolve `place` to `lat`/`lng`
 before you send.
+
+`fit_bounds` is the verb to reach for when the caller knows *what* to show but
+not *how far in*: a country and one power station inside it are the same point
+at two wildly different scales, and only a box carries its own. The earth
+server's query and resolve doors already answer in boxes, so their output is
+this verb's input unchanged.
 
 Layer ids are the keys of the app's own layer state (34 of them, including
 `terrain_3d` and `terrain_elevation` — there is no plain `terrain`). The door
@@ -282,8 +300,8 @@ third-party camera iframes and the analytics script on this page look like.
 
 Refusal names: `origin_not_allowed`, `bad_protocol`, `malformed`,
 `unknown_verb`, `unknown_layer`, `layer_unavailable`, `invalid_coordinates`,
-`invalid_projection`, `unknown_camera`, `camera_catalogue_not_ready`,
-`queue_overflow`.
+`invalid_bounds`, `invalid_projection`, `unknown_camera`,
+`camera_catalogue_not_ready`, `invalid_geometry`, `queue_overflow`.
 
 `camera_catalogue_not_ready` is deliberately not `unknown_camera`. The camera
 catalogue loads progressively with backoff and only once the `cctv` layer is on,
@@ -471,20 +489,8 @@ MIT — see [LICENSE](LICENSE) for details.
 
 ---
 
-<div align="center">
+## Upstream
 
-**🛠️ SUPPORT THE OSIRIS PROJECT**
-The OSIRIS Global Intelligence Grid is entirely open-source, but running the backend scanners and data firehoses isn't cheap.
-
-If you want to help keep the servers alive, and support us to get access to better tools  unlock the **Special OSIRIS Console**, Currently Just a Cool UI. a you can officially support the project here : 
-
-🔗 [Support OSIRIS on Patreon](https://www.patreon.com/posts/159077425)
-
-*Supporters receive the `🔴 RedTeam Console` role and access to encrypted developer comms.*
-
-
-**Built by [simplifaisoul](https://github.com/simplifaisoul)**
-
-[Join our Discord to be a part of this movement!](https://discord.gg/umBykEpb98)
-
-</div>
+This code is derived from Osiris by [simplifaisoul](https://github.com/simplifaisoul/osiris),
+under the MIT Licence. See [Attribution](#attribution) above. Please direct
+support for the upstream project to that repository rather than to this fork.

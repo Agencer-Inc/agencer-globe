@@ -9,6 +9,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ControlQueue,
   DEFAULT_ALLOWED_ORIGINS,
+  FIT_MAX_ZOOM,
+  FIT_PADDING,
   MAX_QUEUE,
   MAX_SHAPE_POINTS,
   PROTOCOL,
@@ -604,5 +606,195 @@ describe('the new verbs obey the door the old ones do', () => {
       expect(queue.push({ verb: 'clear_shapes' })).toBe(true);
     }
     expect(queue.push({ verb: 'clear_shapes' })).toBe(false);
+  });
+});
+
+describe('set_layers only — the anti-overload scope', () => {
+  it('turns on exactly what was asked and everything else off', () => {
+    const got = planVerb(msg({ verb: 'set_layers', only: ['flights'] }), true, ctx());
+    expect(got.outcome).toBe('apply');
+    if (got.outcome !== 'apply') return;
+    expect(got.command).toEqual({
+      verb: 'set_layers',
+      on: ['flights'],
+      off: ['maritime', 'cctv', 'terrain_3d', 'terrain_elevation', 'cf_outages'],
+    });
+  });
+
+  /* An empty list is a real request ("clear the globe"), not a malformed one.
+     Refusing it would leave no way to ask for a bare map. */
+  it('reads only: [] as every layer off', () => {
+    const got = planVerb(msg({ verb: 'set_layers', only: [] }), true, ctx());
+    expect(got.outcome).toBe('apply');
+    if (got.outcome !== 'apply' || got.command.verb !== 'set_layers') return;
+    expect(got.command.on).toEqual([]);
+    expect(got.command.off).toEqual(ctx().knownLayerIds);
+  });
+
+  /* Two scopes cannot both be the answer — the rule query.ts applies to
+     place/bbox. Merging them would make one of the two a silent no-op. */
+  it('refuses only alongside on or off rather than picking one', () => {
+    for (const other of [{ on: ['cctv'] }, { off: ['cctv'] }]) {
+      const got = planVerb(msg({ verb: 'set_layers', only: ['flights'], ...other }), true, ctx());
+      expect(got.outcome).toBe('refuse');
+      if (got.outcome === 'refuse' && !got.ack.ok) {
+        expect(got.ack.refused).toBe('malformed');
+        expect(got.ack.detail).toContain('exclusive');
+      }
+    }
+  });
+
+  it('refuses an unknown layer in only, by name, the way on and off are', () => {
+    const got = planVerb(msg({ verb: 'set_layers', only: ['not_a_layer'] }), true, ctx());
+    expect(got.outcome).toBe('refuse');
+    if (got.outcome === 'refuse' && !got.ack.ok) {
+      expect(got.ack.refused).toBe('unknown_layer');
+      expect(got.ack.detail).toContain('not_a_layer');
+    }
+  });
+
+  it('refuses a capability-gated layer in only, the way on is', () => {
+    const got = planVerb(msg({ verb: 'set_layers', only: ['cf_outages'] }), true, ctx());
+    expect(got.outcome).toBe('refuse');
+    if (got.outcome === 'refuse' && !got.ack.ok) expect(got.ack.refused).toBe('layer_unavailable');
+  });
+
+  it('refuses a non-array only rather than collapsing it to empty', () => {
+    const got = planVerb(msg({ verb: 'set_layers', only: 'flights' }), true, ctx());
+    expect(got.outcome).toBe('refuse');
+    if (got.outcome === 'refuse' && !got.ack.ok) expect(got.ack.refused).toBe('malformed');
+  });
+
+  /* The ack reports the ids that MOVED, not the shorthand that was typed — a
+     caller that only saw `only` back could not tell what went off. */
+  it('acks the resolved on/off, not just the shorthand', () => {
+    const got = planVerb(msg({ verb: 'set_layers', only: ['flights'] }), true, ctx());
+    if (got.outcome !== 'apply' || !got.ack.ok) throw new Error('expected an applied verb');
+    expect(got.ack.changed).toEqual({
+      only: ['flights'],
+      on: ['flights'],
+      off: ['maritime', 'cctv', 'terrain_3d', 'terrain_elevation', 'cf_outages'],
+    });
+  });
+
+  it('leaves plain on/off exactly as they were', () => {
+    const got = planVerb(msg({ verb: 'set_layers', on: ['flights'], off: ['cctv'] }), true, ctx());
+    expect(got.outcome).toBe('apply');
+    if (got.outcome === 'apply') {
+      expect(got.command).toEqual({ verb: 'set_layers', on: ['flights'], off: ['cctv'] });
+    }
+  });
+});
+
+describe('fit_bounds — the camera verb that carries its own scale', () => {
+  it('applies a good box with the door own defaults', () => {
+    const got = planVerb(msg({ verb: 'fit_bounds', bbox: [14.1, 49.0, 24.2, 54.9] }), true, ctx());
+    expect(got.outcome).toBe('apply');
+    if (got.outcome !== 'apply') return;
+    expect(got.command).toEqual({
+      verb: 'fit_bounds',
+      bbox: [14.1, 49.0, 24.2, 54.9],
+      padding: FIT_PADDING,
+      maxZoom: FIT_MAX_ZOOM,
+    });
+  });
+
+  it('carries a caller own padding and maxZoom through', () => {
+    const got = planVerb(msg({ verb: 'fit_bounds', bbox: [0, 0, 1, 1], padding: 12, maxZoom: 9 }), true, ctx());
+    if (got.outcome !== 'apply' || got.command.verb !== 'fit_bounds') throw new Error('expected a fit');
+    expect(got.command.padding).toBe(12);
+    expect(got.command.maxZoom).toBe(9);
+  });
+
+  /* The box rules are the earth server's own (places.ts bboxProblems), read
+     rather than retyped, so the door and the query answers cannot disagree
+     about what a box is. These pin that the door actually consults them. */
+  it('refuses a malformed box by name, in the earth server words', () => {
+    for (const bbox of [undefined, 'poland', [1, 2, 3], [0, 0, 0, 'x'], [0, 0, 200, 1], [0, 10, 1, 5]]) {
+      const got = planVerb(msg({ verb: 'fit_bounds', bbox }), true, ctx());
+      expect(got.outcome, JSON.stringify(bbox)).toBe('refuse');
+      if (got.outcome === 'refuse' && !got.ack.ok) expect(got.ack.refused).toBe('invalid_bounds');
+    }
+  });
+
+  /* Clamping would ack `ok` for a frame nobody asked for — the quiet success
+     set_layers had to be fixed for. */
+  it('refuses a bad padding or maxZoom rather than clamping it', () => {
+    for (const over of [{ padding: -1 }, { padding: 'lots' }, { maxZoom: 99 }, { maxZoom: -3 }]) {
+      const got = planVerb(msg({ verb: 'fit_bounds', bbox: [0, 0, 1, 1], ...over }), true, ctx());
+      expect(got.outcome, JSON.stringify(over)).toBe('refuse');
+      if (got.outcome === 'refuse' && !got.ack.ok) expect(got.ack.refused).toBe('invalid_bounds');
+    }
+  });
+
+  it('acks the frame it actually asked for', () => {
+    const got = planVerb(msg({ verb: 'fit_bounds', bbox: [0, 0, 1, 1] }), true, ctx());
+    if (got.outcome !== 'apply' || !got.ack.ok) throw new Error('expected an applied verb');
+    expect(got.ack.changed).toEqual({ bbox: [0, 0, 1, 1], padding: FIT_PADDING, maxZoom: FIT_MAX_ZOOM });
+  });
+});
+
+describe('set_chrome — the panels are furniture, not data', () => {
+  it('takes an absolute boolean, both ways', () => {
+    for (const visible of [true, false]) {
+      const got = planVerb(msg({ verb: 'set_chrome', visible }), true, ctx());
+      expect(got.outcome, String(visible)).toBe('apply');
+      if (got.outcome === 'apply') expect(got.command).toEqual({ verb: 'set_chrome', visible });
+    }
+  });
+
+  /* No 'toggle', and this is the pin that says so: a toggle's result depends
+     on state the caller cannot see, so its ack cannot be true for everyone. */
+  it('refuses anything that is not a boolean, including "toggle"', () => {
+    for (const visible of [undefined, 'toggle', 1, 0, null, 'true']) {
+      const got = planVerb(msg({ verb: 'set_chrome', visible }), true, ctx());
+      expect(got.outcome, String(visible)).toBe('refuse');
+      if (got.outcome === 'refuse' && !got.ack.ok) expect(got.ack.refused).toBe('malformed');
+    }
+  });
+
+  it('acks what the chrome became', () => {
+    const got = planVerb(msg({ verb: 'set_chrome', visible: false }), true, ctx());
+    if (got.outcome !== 'apply' || !got.ack.ok) throw new Error('expected an applied verb');
+    expect(got.ack.changed).toEqual({ visible: false });
+  });
+});
+
+describe('the composing verbs obey the door the rest do', () => {
+  const each: ReadonlyArray<Record<string, unknown>> = [
+    { verb: 'set_layers', only: ['flights'] },
+    { verb: 'fit_bounds', bbox: [0, 0, 1, 1] },
+    { verb: 'set_chrome', visible: false },
+  ];
+
+  it('are refused from a stranger, and never acked', () => {
+    for (const body of each) {
+      const got = planVerb(msg(body), false, ctx());
+      expect(got.outcome, String(body.verb)).toBe('refuse');
+      if (got.outcome === 'refuse') {
+        expect(got.deliverAck, String(body.verb)).toBe(false);
+        if (!got.ack.ok) expect(got.ack.refused).toBe('origin_not_allowed');
+      }
+    }
+  });
+
+  it('are refused on a protocol mismatch', () => {
+    for (const body of each) {
+      const got = planVerb({ ...body, v: 99, id: 'r1' }, true, ctx());
+      expect(got.outcome, String(body.verb)).toBe('refuse');
+      if (got.outcome === 'refuse' && !got.ack.ok) expect(got.ack.refused).toBe('bad_protocol');
+    }
+  });
+
+  /* fly_to coalesces because a fly is one 2000ms animation. A fit is the same
+     kind of move, but the queue has no rule for it — so this pins what the
+     queue ACTUALLY does rather than what it might look like it should. */
+  it('queues a fit rather than coalescing it', () => {
+    const queue = new ControlQueue();
+    const first: Command = { verb: 'fit_bounds', bbox: [0, 0, 1, 1], padding: 90, maxZoom: 15 };
+    const second: Command = { verb: 'fit_bounds', bbox: [2, 2, 3, 3], padding: 90, maxZoom: 15 };
+    expect(queue.push(first)).toBe(true);
+    expect(queue.push(second)).toBe(true);
+    expect(queue.drain()).toEqual([first, second]);
   });
 });
