@@ -254,7 +254,14 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     const baseOptions = {
       container,
       style: styleUrl,
-      center: [25.48, 42.70] as [number, number], zoom: 6.5, minZoom: 1.5, maxZoom: 18,
+      /* THE WHOLE EARTH, and it is the first thing anybody sees. This opened
+         at zoom 6.5 over Bulgaria — a regional view of one country, left over
+         from a demo — and three seconds later the IP autolocate dragged it to
+         the viewer's own city. Neither is what this surface is for: it is a
+         globe an answer gets performed on, so it opens as a globe and waits to
+         be told where to look. 1.8 is just above minZoom, which frames the
+         sphere without clipping it. */
+      center: [10, 20] as [number, number], zoom: 1.8, minZoom: 1.5, maxZoom: 18,
       attributionControl: false as const,
       maxPitch: 85,
       transformRequest: (url: string) => {

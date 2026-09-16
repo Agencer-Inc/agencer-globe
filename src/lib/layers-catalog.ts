@@ -43,8 +43,19 @@ import { isGenericLayer, type PaintSpec } from './layer-paint';
  *
  * Written for page.tsx, which is the only consumer that needs the boolean
  * values; everything else here wants the keys (Law 6: name the consumer a
- * default was written for, at the definition site). Most layers default OFF so
- * the initial load stays fast.
+ * default was written for, at the definition site).
+ *
+ * EVERY DATA LAYER BOOTS OFF, and that is the surface's whole posture rather
+ * than a loading optimisation. Eleven used to be on — maritime, cctv and its
+ * previews, live news, earthquakes, global incidents, cables and the three sdk
+ * meshes — so the page opened as a wall of markers and the first answer
+ * performed on it arrived buried under ten things nobody asked for. A clean
+ * globe is the honest starting state: the brain turns on what the question
+ * needs, and a person turns on whatever they like from the panel.
+ *
+ * `day_night` is the one exception and it is not an oversight. It is shading,
+ * not data — the same reason control-door.ts exempts it from `only` — so it is
+ * part of how the earth LOOKS rather than something drawn on top of it.
  *
  * Deliberately NOT `as const`: page.tsx flips these at runtime, and literal
  * `false` types would reject `true`. The inferred type is the same one the
@@ -56,7 +67,7 @@ export const DEFAULT_ACTIVE_LAYERS = {
   private: false,
   jets: false,
   military: false,
-  maritime: true,
+  maritime: false,
   satellites: false,
   sat_comms: false,
   sat_military: false,
@@ -64,11 +75,11 @@ export const DEFAULT_ACTIVE_LAYERS = {
   sat_earth: false,
   sat_science: false,
   balloons: false,
-  cctv: true,
+  cctv: false,
   /* The live preview tiles over the camera dots — see CctvPreviews. */
-  cctv_previews: true,
-  live_news: true,
-  earthquakes: true,
+  cctv_previews: false,
+  live_news: false,
+  earthquakes: false,
   fires: false,
   weather: false,
   radiation: false,
@@ -77,13 +88,13 @@ export const DEFAULT_ACTIVE_LAYERS = {
      something fetches it. Off by default: it is a 12MB once-a-day dataset and
      nothing about the first paint needs it. */
   power_plants: false,
-  global_incidents: true,
+  global_incidents: false,
   war_alerts: false,
   day_night: true,
-  cables: true,
-  sdk_sea: true,
-  sdk_air: true,
-  sdk_naval: true,
+  cables: false,
+  sdk_sea: false,
+  sdk_air: false,
+  sdk_naval: false,
   terrain_3d: false,
   terrain_elevation: false,
   malware: false,

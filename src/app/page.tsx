@@ -141,7 +141,7 @@ export default function Dashboard() {
   const data = dataRef.current;
 
   const [backendStatus, setBackendStatus] = useState<'connecting' | 'connected' | 'error'>('connecting');
-  const [mapView, setMapView] = useState({ zoom: 2.5, latitude: 20 });
+  const [mapView, setMapView] = useState({ zoom: 1.8, latitude: 20 });
   const [flyToLocation, setFlyToLocation] = useState<{ lat: number; lng: number; zoom?: number; ts: number } | null>(null);
   /* A box, not a point. `ts` for the same reason flyToLocation carries one:
      asking for the SAME frame twice must move the camera twice, and without a
@@ -153,7 +153,6 @@ export default function Dashboard() {
   const [locationLabel, setLocationLabel] = useState('');
   const [regionDossier, setRegionDossier] = useState<any>(null);
   const [dossierLoading, setDossierLoading] = useState(false);
-  const autoLocateCancelled = useRef(false);
 
   const [activeCamera, setActiveCamera] = useState<any>(null);
   const [spaceWeather, setSpaceWeather] = useState<any>(null);
@@ -377,30 +376,16 @@ export default function Dashboard() {
       .then(p => { if (p) setCapabilities(c => ({ ...c, cloudflare: !!p.configured })); })
       .catch(() => { /* leave the layer hidden */ });
 
-    // Once the user interacts, a late IP-location response must not steal the
-    // camera back. The request is also cancelled when this page unmounts.
-    const geoController = new AbortController();
-    const cancelAutoLocate = () => { autoLocateCancelled.current = true; };
-    window.addEventListener('pointerdown', cancelAutoLocate, { once: true });
-    window.addEventListener('keydown', cancelAutoLocate, { once: true });
-    const geoTimer = setTimeout(() => {
-      if (autoLocateCancelled.current) return;
-      fetch('/api/geo', { signal: geoController.signal })
-        .then(r => r.json())
-        .then(geo => {
-          if (!autoLocateCancelled.current && !geoController.signal.aborted && geo.status === 'success' &&
-              Number.isFinite(geo.lat) && Number.isFinite(geo.lon) && Math.abs(geo.lat) <= 90 && Math.abs(geo.lon) <= 180) {
-            setFlyToLocation({ lat: geo.lat, lng: geo.lon, zoom: 8, ts: Date.now() });
-          }
-        })
-        .catch(() => { /* silent — keep default global view */ });
-    }, 3000);
+    /* THE IP AUTOLOCATE IS GONE, and it was three seconds of theatre with a
+       cost. It fetched /api/geo and flew the camera to the viewer's own city at
+       zoom 8 — so the page opened on a globe and then, unprompted, became a
+       street map of wherever the network said you were. Both consumers now want
+       the opposite: the embedded surface is steered by the brain, and the
+       standalone one opens on a whole earth.
 
-    return () => {
-      clearTimeout(geoTimer); geoController.abort();
-      window.removeEventListener('pointerdown', cancelAutoLocate);
-      window.removeEventListener('keydown', cancelAutoLocate);
-    };
+       It also took the camera away from a verb that had just moved it, which is
+       why fly_to, fit_bounds and open_camera each had to cancel it by hand.
+       That cancellation flag goes with it. */
   }, []);
 
   // URL state: persist active layers only (lat/lon comes from IP geolocation on each load)
@@ -472,17 +457,9 @@ export default function Dashboard() {
             });
             break;
           case 'fly_to':
-            /* A parent driving the globe never produces the pointerdown or
-               keydown that cancels the 3s IP autolocate (:378-379), so without
-               this every embedded session has its camera yanked back to the
-               viewer's own city three seconds in. */
-            autoLocateCancelled.current = true;
             setFlyToLocation({ lat: command.lat, lng: command.lng, zoom: command.zoom, ts: Date.now() });
             break;
           case 'fit_bounds':
-            // Same autolocate cancel as fly_to, and for the same reason: this
-            // is a camera move a parent asked for.
-            autoLocateCancelled.current = true;
             setFitBounds({ bbox: command.bbox, padding: command.padding, maxZoom: command.maxZoom, ts: Date.now() });
             break;
           case 'set_basemap':
@@ -533,7 +510,6 @@ export default function Dashboard() {
             /* Clicking a camera on the map also flies to it (OsirisMap.tsx:973),
                so the verb does too rather than inventing a second behaviour. */
             if (Number.isFinite(camera.lat) && Number.isFinite(camera.lng)) {
-              autoLocateCancelled.current = true;
               setFlyToLocation({ lat: camera.lat as number, lng: camera.lng as number, zoom: 13, ts: Date.now() });
             }
             break;
