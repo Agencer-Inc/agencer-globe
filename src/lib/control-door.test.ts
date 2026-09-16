@@ -839,3 +839,51 @@ describe('the view layers are real layers', () => {
     }
   });
 });
+
+/* THE GAP THIS CLOSED: the strip's two pairs looked alike and behaved
+   differently from the brain's side. 2D/3D moved, because set_projection
+   existed; MAP/SAT only ever moved under a mouse, because nothing named the
+   basemap. The buttons were never broken — one of them simply had no verb. */
+describe('set_basemap — the other half of the view strip', () => {
+  it('takes either basemap the strip offers', () => {
+    for (const style of ['dark', 'satellite']) {
+      const got = planVerb(msg({ verb: 'set_basemap', style }), true, ctx());
+      expect(got.outcome, style).toBe('apply');
+      if (got.outcome === 'apply') expect(got.command).toEqual({ verb: 'set_basemap', style });
+    }
+  });
+
+  it('refuses anything else by name', () => {
+    for (const style of [undefined, 'hybrid', 'terrain', 1, null, 'Dark']) {
+      const got = planVerb(msg({ verb: 'set_basemap', style }), true, ctx());
+      expect(got.outcome, String(style)).toBe('refuse');
+      if (got.outcome === 'refuse' && !got.ack.ok) expect(got.ack.refused).toBe('invalid_basemap');
+    }
+  });
+
+  it('acks the basemap it became', () => {
+    const got = planVerb(msg({ verb: 'set_basemap', style: 'satellite' }), true, ctx());
+    if (got.outcome !== 'apply' || !got.ack.ok) throw new Error('expected an applied verb');
+    expect(got.ack.changed).toEqual({ style: 'satellite' });
+  });
+
+  /* set_projection clears the terrain layers because every other route to
+     mercator does. Painting different imagery implies nothing about what is
+     drawn over it, so this verb is exactly its argument and carries no rider. */
+  it('carries no consequence the way set_projection does', () => {
+    const got = planVerb(msg({ verb: 'set_basemap', style: 'satellite' }), true, ctx());
+    if (got.outcome !== 'apply') throw new Error('expected an applied verb');
+    expect(Object.keys(got.command)).toEqual(['verb', 'style']);
+  });
+
+  it('obeys the door the rest do', () => {
+    const stranger = planVerb(msg({ verb: 'set_basemap', style: 'dark' }), false, ctx());
+    expect(stranger.outcome).toBe('refuse');
+    if (stranger.outcome === 'refuse') {
+      expect(stranger.deliverAck).toBe(false);
+      if (!stranger.ack.ok) expect(stranger.ack.refused).toBe('origin_not_allowed');
+    }
+    const old = planVerb({ v: 99, id: 'r1', verb: 'set_basemap', style: 'dark' }, true, ctx());
+    if (old.outcome === 'refuse' && !old.ack.ok) expect(old.ack.refused).toBe('bad_protocol');
+  });
+});

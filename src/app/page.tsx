@@ -485,6 +485,11 @@ export default function Dashboard() {
             autoLocateCancelled.current = true;
             setFitBounds({ bbox: command.bbox, padding: command.padding, maxZoom: command.maxZoom, ts: Date.now() });
             break;
+          case 'set_basemap':
+            // The same setter the MAP / SAT buttons call (:1259-1260), so a
+            // brain-driven change and a hand-driven one are one path.
+            setMapStyle(command.style);
+            break;
           case 'set_chrome':
             setChromeVisible(command.visible);
             break;

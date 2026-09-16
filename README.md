@@ -251,7 +251,7 @@ image will already have been built with the default. Pass it as a build arg or
 build the image with it exported. Say it out loud because the failure is quiet:
 the door simply never opens.
 
-### The eight verbs
+### The nine verbs
 
 Post `{ v: 1, id, verb, ... }`. Every field below is required unless marked.
 
@@ -261,6 +261,7 @@ Post `{ v: 1, id, verb, ... }`. Every field below is required unless marked.
 | `fly_to` | `lat`, `lng`, `zoom` (optional, 0-24) | Moves the camera. Absent `zoom` keeps the current one |
 | `fit_bounds` | `bbox: [west, south, east, north]`, `padding` (optional px, default 90), `maxZoom` (optional 0-24, default 15) | Frames a box, so the scale comes from the thing being shown rather than from a guessed zoom |
 | `set_projection` | `projection: "globe" \| "mercator"` | Switches the surface; mercator also clears the terrain layers, as every other route to it does |
+| `set_basemap` | `style: "dark" \| "satellite"` | Switches the imagery. `dark` is what the strip labels NIGHT MODE. Separate from `set_projection`: that is the SHAPE of the world, this is what is painted on it |
 | `set_chrome` | `visible: boolean` | Shows or hides every panel on the page at once. An absolute, never a toggle |
 | `open_camera` | `cameraId: string` | Opens that CCTV feed and flies to it at zoom 13 |
 | `draw_shape` | `kind: "polygon" \| "rectangle" \| "circle" \| "line"`, `coords: [lng, lat][]`, `name` (optional) | Draws the same shape a hand would have drawn |
@@ -300,7 +301,7 @@ third-party camera iframes and the analytics script on this page look like.
 
 Refusal names: `origin_not_allowed`, `bad_protocol`, `malformed`,
 `unknown_verb`, `unknown_layer`, `layer_unavailable`, `invalid_coordinates`,
-`invalid_bounds`, `invalid_projection`, `unknown_camera`,
+`invalid_bounds`, `invalid_projection`, `invalid_basemap`, `unknown_camera`,
 `camera_catalogue_not_ready`, `invalid_geometry`, `queue_overflow`.
 
 `camera_catalogue_not_ready` is deliberately not `unknown_camera`. The camera

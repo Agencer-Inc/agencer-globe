@@ -2,15 +2,15 @@
  * OSIRIS — the remote-control door.
  *
  * A parent web app drives this globe without a reload by posting messages at
- * the window. Eight verbs: set layers, fly to a coordinate, fit a bounding box,
- * set the projection, show or hide the chrome, open a camera, draw a shape,
- * clear the shapes. Every accepted verb answers with an ack naming what
+ * the window. Nine verbs: set layers, fly to a coordinate, fit a bounding box,
+ * set the projection, set the basemap, show or hide the chrome, open a camera,
+ * draw a shape, clear the shapes. Every accepted verb answers with an ack naming what
  * changed; every rejected one answers with a refusal named in words.
  *
  * EVERY VERB HERE PERFORMS. None of them answers a question, and an ack says
  * what CHANGED rather than what is there — so "how far is that?" and "what is
  * inside this?" belong to the earth server's doors (api/earth/measure,
- * api/earth/query) and not to a fifth and sixth verb here. Control performs,
+ * api/earth/query) and not to another verb here. Control performs,
  * query knows; a verb that did both would make the two inseparable.
  *
  * The door is shut unless BOTH hold:
@@ -107,11 +107,25 @@ export const VIEW_LAYERS: readonly string[] = ['day_night', 'terrain_3d', 'terra
 
 export type Projection = 'globe' | 'mercator';
 
+/**
+ * The two basemaps the strip offers: the dark cartographic map the app calls
+ * NIGHT MODE, and satellite imagery.
+ *
+ * A SEPARATE VERB FROM set_projection, though the two sit side by side in the
+ * same control strip, because they are different facts about the view:
+ * projection is the SHAPE of the world (a globe or a flat sheet) and the
+ * basemap is what is PAINTED on it. A caller regularly wants one without the
+ * other — satellite imagery on a globe is the common ask — and folding them
+ * into one verb would make every change to either restate both.
+ */
+export type Basemap = 'dark' | 'satellite';
+
 export type ControlVerb =
   | 'set_layers'
   | 'fly_to'
   | 'fit_bounds'
   | 'set_projection'
+  | 'set_basemap'
   | 'set_chrome'
   | 'open_camera'
   | 'draw_shape'
@@ -138,6 +152,7 @@ export type RefusalReason =
   | 'invalid_coordinates'
   | 'invalid_bounds'
   | 'invalid_projection'
+  | 'invalid_basemap'
   | 'unknown_camera'
   | 'camera_catalogue_not_ready'
   | 'invalid_geometry'
@@ -184,6 +199,7 @@ export type Command =
   | { verb: 'fly_to'; lat: number; lng: number; zoom?: number }
   | { verb: 'fit_bounds'; bbox: Bbox; padding: number; maxZoom: number }
   | { verb: 'set_projection'; projection: Projection; clearTerrain: boolean }
+  | { verb: 'set_basemap'; style: Basemap }
   | { verb: 'set_chrome'; visible: boolean }
   | { verb: 'open_camera'; cameraId: string }
   /**
@@ -300,8 +316,8 @@ function refusal(
 }
 
 const VERBS: readonly string[] = [
-  'set_layers', 'fly_to', 'fit_bounds', 'set_projection', 'set_chrome',
-  'open_camera', 'draw_shape', 'clear_shapes',
+  'set_layers', 'fly_to', 'fit_bounds', 'set_projection', 'set_basemap',
+  'set_chrome', 'open_camera', 'draw_shape', 'clear_shapes',
 ];
 
 const DRAW_MODES: readonly DrawMode[] = ['polygon', 'rectangle', 'circle', 'line'];
@@ -608,6 +624,31 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
         outcome: 'apply',
         command: { verb: name, projection, clearTerrain },
         ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { projection, clearTerrain } },
+      };
+    }
+
+    case 'set_basemap': {
+      /* The strip's own two values, spelled as the app spells them: the state
+         behind those buttons is `mapStyle: 'dark' | 'satellite'` and the door
+         does not invent a third word for it. 'dark' is what the UI labels
+         NIGHT MODE.
+
+         Unlike set_projection this has NO consequence to carry: mercator also
+         clears the terrain layers because every other route to it does, while
+         changing what is painted on the map implies nothing about what is
+         drawn over it. So the verb is exactly its argument. */
+      const style = message.style;
+      if (style !== 'dark' && style !== 'satellite') {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_basemap', `basemap is dark or satellite, got ${String(style)}`),
+          deliverAck: true,
+        };
+      }
+      return {
+        outcome: 'apply',
+        command: { verb: name, style },
+        ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { style } },
       };
     }
 
