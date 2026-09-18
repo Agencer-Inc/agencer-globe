@@ -351,6 +351,10 @@ const LAYER_GROUPS: LayerGroupDef[] = [
       { key: 'earthquakes', label: 'Earthquakes', dataKey: 'earthquakes' },
       { key: 'fires', label: 'Active Fires', dataKey: 'fires' },
       { key: 'weather', label: 'Severe Weather', dataKey: 'weather_events' },
+      {
+        key: 'nasa_events', label: 'NASA Natural Events', dataKey: 'nasa_events',
+        description: 'Named incidents with their own records — storms, ice, floods, fires.',
+      },
     ],
   },
   {

@@ -104,6 +104,7 @@ export const DEFAULT_ACTIVE_LAYERS = {
   cf_outages: false,
   cf_attacks: false,
   news_probe: false,
+  nasa_events: false,
 };
 
 /** Every layer id the door accepts. Drift here fails the build, not a review. */
@@ -741,6 +742,55 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
     cadence: 'Nothing is polled. One fetch when the layer is given a place, and another when that place or topic changes.',
     licence: 'Varies by provider and is carried on each answer rather than stated here, because this row has more than one upstream and they do not share terms.',
     sourceUrl: 'https://www.gdeltproject.org/',
+  },
+  {
+    id: 'nasa_events', kind: 'osiris', doorKey: 'nasa_events', status: 'live',
+    appRoute: '/api/nasa-events',
+    paint: {
+      dataKey: 'nasa_events',
+      rowsKey: 'events',
+      // By category, because that is the only thing that distinguishes one of
+      // these pins from another at a glance, and the categories are few and
+      // fixed. Anything EONET adds later falls to the neutral colour rather
+      // than borrowing a meaning that belongs to something else.
+      color: {
+        field: 'category',
+        match: {
+          Wildfires: '#FF6D00',
+          Volcanoes: '#D50000',
+          'Severe Storms': '#40C4FF',
+          'Sea and Lake Ice': '#B3E5FC',
+          Floods: '#2979FF',
+          Landslides: '#8D6E63',
+          'Dust and Haze': '#BCAAA4',
+          Drought: '#FFD54F',
+          Snow: '#E1F5FE',
+          'Temperature Extremes': '#FF8A65',
+          Manmade: '#9E9E9E',
+          'Water Color': '#26A69A',
+          Earthquakes: '#FFAB00',
+        },
+        fallback: '#9E9E9E',
+      },
+      radius: [[1, 3], [5, 5], [10, 8]],
+      opacity: 0.85,
+      strokeColor: '#000000',
+      label: { field: 'title', minZoom: 6 },
+      popup: {
+        titleField: 'title',
+        urlField: 'url',
+        sourceField: 'source',
+        timeField: 'at',
+        fields: [
+          ['Category', 'category'],
+          ['Magnitude', 'magnitude'],
+        ],
+      },
+    },
+    words: 'Named natural events from NASA EONET — each with the publisher\'s own coordinate and the incident record behind it.',
+    source: 'NASA Earth Observatory Natural Event Tracker v3, keyless (api/nasa-events/route.ts). OVERLAPS TWO EXISTING LAYERS AND THE OVERLAP IS REAL: api/fires already reads EONET for volcanoes and NASA FIRMS for hotspots, and api/earthquakes reads USGS. A FIRMS hotspot is a pixel that was hot on a satellite pass; an EONET wildfire is a named incident with an incident-management record, which is a different row answering a different question.',
+    cadence: 'Read once when the layer opens, capped at 500 open events, cached ten minutes. EONET itself updates continuously as its sources report.',
+    licence: LICENCE_NOT_READ, sourceUrl: 'https://eonet.gsfc.nasa.gov/',
   },
   {
     id: 'cf_outages', kind: 'osiris', doorKey: 'cf_outages', status: 'live',
