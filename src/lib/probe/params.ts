@@ -145,3 +145,20 @@ export function parseParams(search: URLSearchParams): LayerParams {
     since: search.get('since') || null,
   };
 }
+
+/**
+ * What one source said when it was last switched on.
+ *
+ * Lives here because the page produces it and the panel renders it, and a
+ * second copy of the shape in the component is a second place for it to drift.
+ *
+ * `rows` is what the source returned; `drawn` is how many of those carried a
+ * position. For a `scoped` source the two differ by design — it answers with
+ * plenty and places none of it — and showing only one of the numbers is how
+ * "the API is broken" and "this API never says where a story is" come to look
+ * the same.
+ */
+export type ProbeSourceStatus =
+  | { state: 'loading' }
+  | { state: 'ok'; rows: number; drawn: number; ms: number }
+  | { state: 'error'; refusal: string; detail: string; status?: number; ms: number };

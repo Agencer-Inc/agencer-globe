@@ -10,7 +10,7 @@ import { installControlDoor, parseAllowedOrigins, type Command as ControlCommand
 import { type Bbox } from '@/lib/earth/places';
 import { DEFAULT_ACTIVE_LAYERS, genericLayers } from '@/lib/layers-catalog';
 import {
-  EMPTY_PARAMS, hasScope, paramsKey, paramsQuery, type LayerParams,
+  EMPTY_PARAMS, hasScope, paramsKey, paramsQuery, type LayerParams, type ProbeSourceStatus,
 } from '@/lib/probe/params';
 import IntelFeed from '@/components/IntelFeed';
 import MarketsPanel from '@/components/MarketsPanel';
@@ -336,6 +336,18 @@ export default function Dashboard() {
      news layer that started by dialling eight vendors would spend a day's
      allowance on eight of them before anyone had seen a single pin. */
   const [probeSources, setProbeSources] = useState<Record<string, string[]>>({});
+
+  /* WHAT EACH SOURCE ACTUALLY SAID, shown on its own row in the panel.
+     A source that refuses is the most useful thing to be able to see: the whole
+     reason to switch these on one at a time is to find out which of them
+     answers, and a refusal that only reaches the browser console is a test with
+     no result. The door answers `{ ok: false, refusal, detail }` with a real
+     status, and every word of that is worth more than an empty layer. */
+  const [probeStatus, setProbeStatus] = useState<Record<string, Record<string, ProbeSourceStatus>>>({});
+
+  const setSourceStatus = useCallback((layerId: string, provider: string, status: ProbeSourceStatus) => {
+    setProbeStatus(prev => ({ ...prev, [layerId]: { ...(prev[layerId] ?? {}), [provider]: status } }));
+  }, []);
   // Server-side capability flags — gate layers that need credentials.
   const selectFlatMap = () => {
     setActiveLayers(prev => ({ ...prev, terrain_elevation: false, terrain_3d: false }));
@@ -913,16 +925,56 @@ export default function Dashboard() {
              question and two of them never share a fetch-once key. */
           const key = `${row.id}|${paramsKey({ ...params, provider })}`;
           if (layerFetchedRef.current.has(key)) continue;
-
-          fetchEndpoint(
-            `${row.appRoute}?provider=${encodeURIComponent(provider)}${query ? `&${query}` : ''}`,
-            (d: Record<string, unknown>) => {
-              const bucket = probeRowsRef.current[row.id] ?? (probeRowsRef.current[row.id] = {});
-              bucket[provider] = Array.isArray(d[rowsKey]) ? d[rowsKey] as unknown[] : [];
-              return { [dataKey]: flattenProbeRows(row.id) };
-            },
-          );
           layerFetchedRef.current.add(key);
+
+          /* Fetched here rather than through fetchEndpoint, which drops a
+             non-2xx body on the floor. Every refusal this door gives is BY NAME
+             — no_credential, capability_unsupported, quota_exhausted,
+             provider_timeout — and the name is the entire result of switching a
+             source on. Throwing it away would make a source that refuses and a
+             source that answers with nothing look identical. */
+          const url = `${row.appRoute}?provider=${encodeURIComponent(provider)}${query ? `&${query}` : ''}`;
+          setSourceStatus(row.id, provider, { state: 'loading' });
+
+          void (async () => {
+            const started = Date.now();
+            try {
+              const res = await fetch(url, { cache: 'no-store' });
+              const body = await res.json().catch(() => null) as Record<string, unknown> | null;
+              const ms = Date.now() - started;
+
+              if (!res.ok || body === null || body.ok === false) {
+                setSourceStatus(row.id, provider, {
+                  state: 'error',
+                  status: res.status,
+                  refusal: typeof body?.refusal === 'string' ? body.refusal : `http_${res.status}`,
+                  detail: typeof body?.detail === 'string' ? body.detail : 'the door sent no detail',
+                  ms,
+                });
+                return;
+              }
+
+              const rows = Array.isArray(body[rowsKey]) ? body[rowsKey] as Record<string, unknown>[] : [];
+              const bucket = probeRowsRef.current[row.id] ?? (probeRowsRef.current[row.id] = {});
+              bucket[provider] = rows;
+
+              dataRef.current = { ...dataRef.current, [dataKey]: flattenProbeRows(row.id) };
+              setDataVersion(v => v + 1);
+
+              /* Rows RETURNED and rows DRAWN are different numbers, and the gap
+                 is the whole story for a scoped source: it answers with plenty
+                 and places none of it. Both are shown. */
+              const drawn = rows.filter(r => Number.isFinite(r.lat) && Number.isFinite(r.lng)).length;
+              setSourceStatus(row.id, provider, { state: 'ok', rows: rows.length, drawn, ms });
+            } catch (e) {
+              setSourceStatus(row.id, provider, {
+                state: 'error',
+                refusal: 'unreachable',
+                detail: e instanceof Error ? e.message : String(e),
+                ms: Date.now() - started,
+              });
+            }
+          })();
         }
         continue;
       }
@@ -1422,7 +1474,7 @@ export default function Dashboard() {
 
 
       {/* ── NEW SIDEBAR (Root Level) ── */}
-      {!isMobile && <LayerPanel {...terrainPanelProps} data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} layerParams={layerParams} setLayerParams={setLayerParams} probeSources={probeSources} setProbeSources={setProbeSources} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />}
+      {!isMobile && <LayerPanel {...terrainPanelProps} data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} layerParams={layerParams} setLayerParams={setLayerParams} probeSources={probeSources} setProbeSources={setProbeSources} probeStatus={probeStatus} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />}
 
 
 
@@ -1800,7 +1852,7 @@ export default function Dashboard() {
                           <div><div className="hud-label" style={{fontSize:'9px'}}>NUC</div><div className="hud-value text-[10px]" style={{color:'var(--accent-nuclear)'}}>{(data.infrastructure?.length||0)}</div></div>
                         </div>
                       </div>
-                      <LayerPanel {...terrainPanelProps} data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} layerParams={layerParams} setLayerParams={setLayerParams} probeSources={probeSources} setProbeSources={setProbeSources} isMobile={true} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />
+                      <LayerPanel {...terrainPanelProps} data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} layerParams={layerParams} setLayerParams={setLayerParams} probeSources={probeSources} setProbeSources={setProbeSources} probeStatus={probeStatus} isMobile={true} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />
                       <div className="mt-8">
                         <ViewPresets onNavigate={(lat, lng, zoom) => { setFlyToLocation({ lat, lng, zoom, ts: Date.now() }); setMobilePanel(null); }} />
                       </div>

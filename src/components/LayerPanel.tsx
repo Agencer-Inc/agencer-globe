@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import StyleStudio from './StyleStudio';
 import { TERRAIN_MIN_ZOOM, type TerrainStatus } from '@/lib/map-terrain';
-import { EMPTY_PARAMS, type LayerParams } from '@/lib/probe/params';
+import { EMPTY_PARAMS, type LayerParams, type ProbeSourceStatus } from '@/lib/probe/params';
 
 /** One row of GET /api/earth/lookup, which is where this list comes from. */
 interface ProbeProviderOption {
@@ -41,6 +41,7 @@ function ProbeScopeBox({
   setLayerParams,
   sources,
   setProbeSources,
+  status,
 }: {
   layerKey: string;
   params?: LayerParams;
@@ -48,6 +49,8 @@ function ProbeScopeBox({
   /** The source ids currently switched on for this layer. */
   sources: string[];
   setProbeSources: React.Dispatch<React.SetStateAction<Record<string, string[]>>>;
+  /** What each source said when it was last asked. */
+  status: Record<string, ProbeSourceStatus>;
 }) {
   const committed = params ?? EMPTY_PARAMS;
   const [place, setPlace] = useState(committed.place ?? '');
@@ -127,47 +130,76 @@ function ProbeScopeBox({
           /* A SCOPED SOURCE CANNOT ANSWER "THE WORLD".
              It never says where a story happened, only which area it concerns,
              so its answer is one marker for the area asked about — and with no
-             area asked about there is nowhere to put it. Measured: worldnews,
-             newsdata and currents all return rows to a global ask and every
-             one comes back unplaced. Ticking them here would fetch, spend and
-             draw nothing, so they wait until a place is named. */
+             area asked about there is nowhere to put it. Measured live:
+             worldnews, newsdata and currents each return rows to a global ask
+             and every row comes back unplaced. Flagged so that is expected
+             rather than discovered, and the row below reports it after the fact
+             in the vendor's own numbers. */
           const needsPlace = o.geoTier === 'scoped' && !scoped;
           // serper and newscatcher refuse a topicless call outright.
           const needsTopic = o.capability.needsTopic && !(committed.topic ?? '').trim();
-          const usable = hasKey && !needsPlace && !needsTopic;
-          const why = !hasKey ? 'no key' : needsPlace ? 'needs a place' : needsTopic ? 'needs a topic' : '';
+
+          /* A WARNING, NEVER A LOCK. These say what a source is likely to do
+             before it is asked — but every one of them is a prediction, and the
+             point of this list is to find out. A source with no key refuses by
+             name and costs nothing; a scoped one returns rows and places none.
+             Both are results worth seeing, and a disabled switch hides them. So
+             the hint is shown and the switch stays live. */
+          const hint = !hasKey ? 'no key' : needsPlace ? 'needs a place' : needsTopic ? 'needs a topic' : '';
+          const st = status[o.id];
           return (
-            <button
-              key={o.id}
-              type="button"
-              /* An unusable source that is already ON stays clickable, or
-                 removing a place would strand its switch in a state nothing
-                 could undo. */
-              disabled={!usable && !on}
-              onClick={() => toggleSource(o.id)}
-              title={
-                usable
-                  ? `${o.id} — ${o.geoTier === 'scoped' ? 'one marker for the area, stories inside' : 'a pin per row'}`
-                  : !hasKey
-                    ? `${o.id} needs ${o.credentialEnv} in .env`
+            <div key={o.id} className="flex flex-col">
+              <button
+                type="button"
+                onClick={() => toggleSource(o.id)}
+                title={
+                  !hasKey
+                    ? `${o.id} needs ${o.credentialEnv} in .env — switch it on anyway to see the refusal`
                     : needsPlace
-                      ? `${o.id} filters by an area and never says where a story happened — name a place below and it becomes one marker for that area`
-                      : `${o.id} refuses a call with no topic`
-              }
-              className={`flex items-center gap-1.5 px-1 py-[2px] rounded text-[9px] font-mono text-left transition-colors ${
-                on ? 'text-cyan-300 bg-cyan-400/10' : 'text-white/55 hover:text-white hover:bg-white/5'
-              } disabled:opacity-25 disabled:hover:bg-transparent`}
-            >
-              <span className={`w-2 h-2 shrink-0 rounded-[2px] border ${
-                on ? 'bg-cyan-400 border-cyan-300' : 'border-white/25'
-              }`} />
-              <span className="truncate">{o.id}</span>
-              {o.keyless && <span className="text-white/25 shrink-0">free</span>}
-              {/* Said on the row itself, because finding out from an empty map
-                  is finding out too late. */}
-              {why && <span className="text-amber-300/50 shrink-0">{why}</span>}
-              {usable && o.geoTier === 'scoped' && <span className="text-white/25 shrink-0">1 mark</span>}
-            </button>
+                      ? `${o.id} filters by an area and never says where a story happened — with no place it returns rows and places none of them`
+                      : needsTopic
+                        ? `${o.id} refuses a call with no topic`
+                        : `${o.id} — ${o.geoTier === 'scoped' ? 'one marker for the area, stories inside' : 'a pin per row'}`
+                }
+                className={`flex items-center gap-1.5 px-1 py-[2px] rounded text-[9px] font-mono text-left transition-colors ${
+                  on ? 'text-cyan-300 bg-cyan-400/10' : 'text-white/55 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                <span className={`w-2 h-2 shrink-0 rounded-[2px] border ${
+                  on ? 'bg-cyan-400 border-cyan-300' : 'border-white/25'
+                }`} />
+                <span className="truncate">{o.id}</span>
+                {o.keyless && <span className="text-white/25 shrink-0">free</span>}
+                {/* The prediction, before it is asked. */}
+                {!on && hint && <span className="text-amber-300/40 shrink-0">{hint}</span>}
+                {on && st?.state === 'loading' && <span className="text-white/35 shrink-0">asking…</span>}
+                {/* Rows RETURNED and rows DRAWN, because for a scoped source
+                    they differ by design and one number alone makes "this API
+                    is broken" and "this API never says where" look the same. */}
+                {on && st?.state === 'ok' && (
+                  <span className={st.drawn > 0 ? 'text-cyan-300/70 shrink-0' : 'text-amber-300/60 shrink-0'}>
+                    {st.drawn}/{st.rows} drawn
+                  </span>
+                )}
+                {on && st?.state === 'error' && (
+                  <span className="text-red-400/70 shrink-0">{st.refusal}</span>
+                )}
+              </button>
+              {/* The vendor's own words, on the row that asked for them. This is
+                  the result of the test, and burying it in a console is the
+                  difference between a source that refused and a quiet world. */}
+              {on && st?.state === 'error' && (
+                <span className="pl-[14px] pr-1 text-[8px] font-mono text-red-300/50 leading-snug break-words">
+                  {st.status ? `${st.status} — ` : ''}{st.detail}
+                </span>
+              )}
+              {on && st?.state === 'ok' && st.rows > 0 && st.drawn === 0 && (
+                <span className="pl-[14px] pr-1 text-[8px] font-mono text-amber-300/50 leading-snug">
+                  answered with {st.rows} row{st.rows === 1 ? '' : 's'} and placed none: it says which area a story
+                  concerns, never where it happened. Name a place to get one marker for that area.
+                </span>
+              )}
+            </div>
           );
         })}
       </div>
@@ -222,6 +254,8 @@ interface LayerPanelProps {
    *  deliberately: every one of them is metered. */
   probeSources?: Record<string, string[]>;
   setProbeSources?: React.Dispatch<React.SetStateAction<Record<string, string[]>>>;
+  /** Per layer, per source: what it answered. Rendered on the source's row. */
+  probeStatus?: Record<string, Record<string, ProbeSourceStatus>>;
   isMobile?: boolean;
   theme?: 'core' | 'ghost';
   setTheme?: (theme: 'core' | 'ghost') => void;
@@ -328,8 +362,12 @@ const LAYER_GROUPS: LayerGroupDef[] = [
       { key: 'global_incidents', label: 'Global Incidents', dataKey: 'gdelt' },
       { key: 'gdelt_events', label: 'GDELT Events', dataKey: 'gdelt_events' },
       {
-        key: 'news_probe', label: 'Ask About A Place', dataKey: 'news_probe', probe: true,
-        description: 'Fetched when you name a place, not polled.',
+        /* Called NEWS, because that is what somebody looking for it is looking
+           for. It was "Ask About A Place", which describes the mechanism and
+           hides the subject: the operator holding eight news API keys read the
+           whole panel and reported there was no news layer at all. */
+        key: 'news_probe', label: 'News (8 sources)', dataKey: 'news_probe', probe: true,
+        description: 'Switch it on, then pick sources below. Nothing is fetched until you do.',
       },
     ],
   },
@@ -412,7 +450,7 @@ function SubLayerStem() {
   );
 }
 
-function LayerPanel({ data, activeLayers, setActiveLayers, layerParams, setLayerParams, probeSources, setProbeSources, isMobile, theme = 'core', setTheme, capabilities = {}, terrainStatus = 'idle', onTerrainRetry, onTerrainFocus, on3DModeSelected }: LayerPanelProps) {
+function LayerPanel({ data, activeLayers, setActiveLayers, layerParams, setLayerParams, probeSources, setProbeSources, probeStatus, isMobile, theme = 'core', setTheme, capabilities = {}, terrainStatus = 'idle', onTerrainRetry, onTerrainFocus, on3DModeSelected }: LayerPanelProps) {
   const [hoveredGroup, setHoveredGroup] = useState<string | null>(null);
   /**
    * A pinned group stays open when the pointer leaves. Hover-only flyouts are
@@ -710,6 +748,7 @@ function LayerPanel({ data, activeLayers, setActiveLayers, layerParams, setLayer
                               setLayerParams={setLayerParams}
                               sources={probeSources?.[layer.key] ?? []}
                               setProbeSources={setProbeSources}
+                              status={probeStatus?.[layer.key] ?? {}}
                             />
                           )}
                           </div>
