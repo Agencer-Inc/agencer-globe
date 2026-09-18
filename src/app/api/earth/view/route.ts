@@ -47,9 +47,27 @@ export interface GlobeViewState {
   layers: Record<string, boolean>;
   /** Rows currently drawn per layer, as the pane counts them. */
   counts: Record<string, number>;
-  camera: { lat: number; lng: number; zoom: number } | null;
+  camera: {
+    lat: number; lng: number; zoom: number;
+    /** What is actually IN VIEW. A centre and a zoom require the reader to know
+     *  the viewport to turn them into an extent; a box does not, and every
+     *  other door here already speaks in boxes. */
+    bounds?: { west: number; south: number; east: number; north: number };
+  } | null;
   /** What each parameterised layer was last asked about. */
-  asked: Record<string, { provider?: string; place?: string; topic?: string; sources?: string[] }>;
+  asked: Record<string, Record<string, unknown>>;
+  /** Per layer, per source: answered, empty, or failed — and why. */
+  layerStatus: Record<string, Record<string, unknown>> | null;
+  /** The page's own furniture: which panels are up. */
+  chrome: Record<string, unknown> | null;
+  /** Projection, basemap, theme, terrain. */
+  view: Record<string, unknown> | null;
+  /** Drawn shapes and which is selected. */
+  shapes: Record<string, unknown> | null;
+  /** The OPEN pin, or null. Null means nothing is open — which this server can
+   *  only say because the pane says it, never by inference. */
+  selectedFeature: Record<string, unknown> | null;
+  activeCamera: Record<string, unknown> | null;
   /** Epoch ms the pane reported. */
   at: number;
 }
@@ -61,9 +79,6 @@ const state = processSingleton<{ current: GlobeViewState | null }>(
 
 const num = (v: unknown): number | null =>
   typeof v === 'number' && Number.isFinite(v) ? v : null;
-
-const str = (v: unknown): string | undefined =>
-  typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined;
 
 /**
  * Read a reported body into state, keeping only what this server recognises.
@@ -89,33 +104,51 @@ export function readViewState(body: unknown, at: number): GlobeViewState {
     if (n !== null && n >= 0) counts[id] = Math.floor(n);
   }
 
+  const asked: GlobeViewState['asked'] = {};
+  const rawAsked = (b.asked && typeof b.asked === 'object' ? b.asked : {}) as Record<string, unknown>;
+  for (const id of LAYER_IDS) {
+    const row = rawAsked[id];
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+    asked[id] = row as Record<string, unknown>;
+  }
+
   const cam = (b.camera && typeof b.camera === 'object' ? b.camera : null) as Record<string, unknown> | null;
   const lat = cam ? num(cam.lat) : null;
   const lng = cam ? num(cam.lng) : null;
   const zoom = cam ? num(cam.zoom) : null;
 
-  const asked: GlobeViewState['asked'] = {};
-  const rawAsked = (b.asked && typeof b.asked === 'object' ? b.asked : {}) as Record<string, unknown>;
-  for (const id of LAYER_IDS) {
-    const row = rawAsked[id];
-    if (!row || typeof row !== 'object') continue;
-    const r = row as Record<string, unknown>;
-    const sources = Array.isArray(r.sources)
-      ? r.sources.filter((s): s is string => typeof s === 'string')
-      : undefined;
-    asked[id] = {
-      ...(str(r.provider) ? { provider: str(r.provider) } : {}),
-      ...(str(r.place) ? { place: str(r.place) } : {}),
-      ...(str(r.topic) ? { topic: str(r.topic) } : {}),
-      ...(sources && sources.length ? { sources } : {}),
-    };
-  }
+  const rawBounds = (cam?.bounds && typeof cam.bounds === 'object' ? cam.bounds : null) as Record<string, unknown> | null;
+  const west = rawBounds ? num(rawBounds.west) : null;
+  const south = rawBounds ? num(rawBounds.south) : null;
+  const east = rawBounds ? num(rawBounds.east) : null;
+  const north = rawBounds ? num(rawBounds.north) : null;
+  const bounds = west !== null && south !== null && east !== null && north !== null
+    ? { west, south, east, north }
+    : undefined;
+
+  /* Carried as the pane sent it, structurally checked and nothing more.
+     WHY NOT A FIELD LIST: the panels ARE the pane's own vocabulary and it grows
+     with the UI. A whitelist here would silently drop a panel added next week
+     and the reader would be told the interface has fewer parts than it does —
+     the same class of fault as the four-field report this replaces. The layer
+     VOCABULARY is still closed above, because a layer id is a contract shared
+     with the brain's tool; a panel name is not. */
+  const section = (v: unknown): Record<string, unknown> | null =>
+    v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 
   return {
     layers,
     counts,
-    camera: lat !== null && lng !== null && zoom !== null ? { lat, lng, zoom } : null,
+    camera: lat !== null && lng !== null && zoom !== null
+      ? { lat, lng, zoom, ...(bounds ? { bounds } : {}) }
+      : null,
     asked,
+    layerStatus: section(b.layerStatus) as GlobeViewState['layerStatus'],
+    chrome: section(b.chrome),
+    view: section(b.view),
+    shapes: section(b.shapes),
+    selectedFeature: section(b.selectedFeature),
+    activeCamera: section(b.activeCamera),
     at,
   };
 }
@@ -183,8 +216,14 @@ export async function GET() {
     layersOn: on,
     layers: view.layers,
     counts: view.counts,
-    camera: view.camera,
     asked: view.asked,
+    layerStatus: view.layerStatus,
+    camera: view.camera,
+    chrome: view.chrome,
+    view: view.view,
+    shapes: view.shapes,
+    selectedFeature: view.selectedFeature,
+    activeCamera: view.activeCamera,
     knownLayers: LAYER_IDS,
     timestamp: new Date(now).toISOString(),
   }, { headers: { 'Cache-Control': 'no-store' } });

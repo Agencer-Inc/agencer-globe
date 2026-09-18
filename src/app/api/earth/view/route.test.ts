@@ -89,3 +89,50 @@ describe('readViewState', () => {
     expect(Object.keys(v.layers).sort()).toEqual([...LAYER_IDS].sort());
   });
 });
+
+describe('readViewState — the wide document', () => {
+  const body = {
+    layers: { day_night: true, news_probe: true, not_a_layer: true },
+    counts: { news_probe: 3 },
+    asked: { news_probe: { provider: 'gdelt', place: 'Tokyo', sources: ['gdelt'] } },
+    layerStatus: { news_probe: { gdelt: { state: 'ok', rows: 3 } } },
+    camera: { lat: 35.6, lng: 139.7, zoom: 8, bounds: { west: 139.5, south: 35.5, east: 140, north: 35.8 } },
+    chrome: { chromeVisible: false, showScmPanel: true, mobilePanel: null, isFullscreen: false },
+    view: { projection: 'globe', basemap: 'dark', theme: 'core', terrainFocus: 0, terrainStatus: 'idle' },
+    shapes: { drawn: [{ id: 's1', name: 'box', kind: 'rectangle' }], selected: 's1', drawMode: null },
+    selectedFeature: { layer: 'news_probe', id: 'r1', label: 'A headline', lat: 35.6, lng: 139.7 },
+    activeCamera: null,
+  };
+
+  it('keeps the camera bounds', () => {
+    const s = readViewState(body, 1000);
+    expect(s.camera?.bounds).toEqual({ west: 139.5, south: 35.5, east: 140, north: 35.8 });
+  });
+
+  it('keeps the chrome, view, shapes and selection', () => {
+    const s = readViewState(body, 1000);
+    expect(s.chrome?.showScmPanel).toBe(true);
+    expect(s.view?.basemap).toBe('dark');
+    expect(s.shapes?.selected).toBe('s1');
+    expect(s.selectedFeature?.id).toBe('r1');
+  });
+
+  it('keeps per-source layer status', () => {
+    const s = readViewState(body, 1000);
+    expect(s.layerStatus?.news_probe).toEqual({ gdelt: { state: 'ok', rows: 3 } });
+  });
+
+  it('still drops a layer id that is not in the catalogue', () => {
+    const s = readViewState(body, 1000);
+    expect(s.layers).not.toHaveProperty('not_a_layer');
+    expect(s.layers.news_probe).toBe(true);
+  });
+
+  it('reads an absent wide section as null, never as a default', () => {
+    const s = readViewState({ layers: { day_night: true } }, 1000);
+    expect(s.chrome).toBeNull();
+    expect(s.view).toBeNull();
+    expect(s.shapes).toBeNull();
+    expect(s.selectedFeature).toBeNull();
+  });
+});
