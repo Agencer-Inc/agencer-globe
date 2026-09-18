@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { jsonUtf8 } from '@/lib/json-utf8';
-import { planLookup, runLookup } from '@/lib/probe/lookup';
+import { chooseProvider, planLookup, runLookup } from '@/lib/probe/lookup';
 import { fetchProbeBody } from '@/lib/probe/fetch-body';
 import { PROBE_PROVIDERS } from '@/lib/probe/registry';
 import { earthServerEnabled, EARTH_SERVER_FLAG, USER_HEADER } from '@/lib/earth/settings';
@@ -105,7 +105,28 @@ export async function POST(request: NextRequest) {
 
   const userId = headerUser ?? (typeof body.userId === 'string' ? body.userId : null);
 
-  const planned = planLookup(body, { userId });
+  /* A CALLER THAT DOES NOT NAME A SOURCE DOES NOT GET ONE PICKED FOR IT BADLY.
+     The brain used to choose, and could not: it cannot see which provider is
+     warm on this server, which has a key on this deployment, or which can
+     express the scope. Asking about Warsaw, it chose gdelt while the pane was
+     holding a fresh worldnews answer for exactly that box — a different cache
+     key, so a twenty-five second fetch for something already in hand.
+
+     Naming one still pins it, because "what does ACLED say" is a real question
+     and must not be quietly answered by something else. */
+  let input = body;
+  if (typeof body.provider !== 'string' || body.provider.trim() === '') {
+    const chosen = chooseProvider(body, { userId });
+    if (!('provider' in chosen)) {
+      return jsonUtf8(
+        { ...chosen, timestamp: new Date().toISOString() },
+        { status: REFUSAL_STATUS[chosen.refusal] ?? 400 },
+      );
+    }
+    input = { ...body, provider: chosen.provider.id };
+  }
+
+  const planned = planLookup(input, { userId });
   if (!planned.ok) {
     return jsonUtf8(
       { ...planned, timestamp: new Date().toISOString() },

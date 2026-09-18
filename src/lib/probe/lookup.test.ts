@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
-  planLookup, runLookup, topicToken, bboxToken, sinceBucket,
+  planLookup, runLookup, chooseProvider, topicToken, bboxToken, sinceBucket,
   PROBE_MAX_LIMIT, PROBE_DEFAULT_LIMIT, MAX_TOPIC_LENGTH,
   type LookupContext, type LookupDeps, type ProbeInput,
 } from './lookup';
@@ -429,5 +429,103 @@ describe('the JSON header a POST adapter may already have set', () => {
   it('leaves an adapter’s own media type alone', async () => {
     expect(await capture({ 'content-type': 'application/x-www-form-urlencoded' }))
       .toBe('application/x-www-form-urlencoded');
+  });
+});
+
+/* ── WHAT THE GLOBE ALREADY HAS, IT DOES NOT BUY AGAIN ──
+   Read across two logs from one session. The pane fetched worldnews for Warsaw
+   and drew it. The operator hid the layer and asked the brain about Warsaw. The
+   brain chose `gdelt` — its tool description told it to — which is a DIFFERENT
+   cache key, so nothing was warm, so the globe spent 25 seconds pulling a fresh
+   world export to answer a question it had already answered. The brain gave up
+   at its own 25s timeout and reported the globe UNREACHABLE while the globe was
+   still busy answering it.
+
+   The caller was never in a position to choose: it cannot see which source is
+   warm, which has a key here, or which can express the scope. All three live on
+   this side, so the choice does too. */
+describe('choosing a source when the caller did not name one', () => {
+  const NOW2 = Date.parse('2026-09-17T12:00:00Z');
+
+  const free = provider({ id: 'free_one', credentialEnv: null, geoTier: 'native' });
+  const paidNative = provider({ id: 'paid_native', credentialEnv: 'PAID_KEY', geoTier: 'native' });
+  const paidScoped = provider({
+    id: 'paid_scoped', credentialEnv: 'SCOPED_KEY', geoTier: 'scoped', precision: 'scope',
+  });
+
+  const pick = (over: Partial<LookupContext> = {}) =>
+    chooseProvider({ bbox: [19.8, 49.9, 20.2, 50.2] }, {
+      userId: 'adrian', now: NOW2,
+      providers: [paidScoped, paidNative, free],
+      hasCredential: () => true,
+      ...over,
+    });
+
+  beforeEach(() => { resetBudget(); clearProbeCache(); });
+
+  /* THE ONE THAT MATTERS. A warm answer is returned by whoever holds it, at no
+     cost and no latency, whatever the preference order would otherwise say. */
+  it('reuses whichever source already holds this exact answer', async () => {
+    // Warm the SCOPED one — the least preferred, so only warmth can explain it.
+    const planned = planLookup({ provider: 'paid_scoped', bbox: [19.8, 49.9, 20.2, 50.2] }, {
+      userId: 'adrian', now: NOW2, providers: [paidScoped], hasCredential: () => true,
+    });
+    if (!planned.ok) throw new Error(planned.refusal);
+    await runLookup(planned.plan, {
+      fetchBody: () => Promise.resolve({}), credential: () => 'k', now: NOW2,
+    });
+
+    const chosen = pick();
+    expect('provider' in chosen && chosen.provider.id).toBe('paid_scoped');
+    expect('warm' in chosen && chosen.warm).toBe(true);
+  });
+
+  it('prefers the free source when nothing is warm', () => {
+    const chosen = pick();
+    expect('provider' in chosen && chosen.provider.id).toBe('free_one');
+    expect('warm' in chosen && chosen.warm).toBe(false);
+  });
+
+  /* A pin beats a marker: a native source says where a thing happened, a scoped
+     one only which area it concerns. */
+  it('prefers a positioned source over a scoped one', () => {
+    const chosen = chooseProvider({ bbox: [19.8, 49.9, 20.2, 50.2] }, {
+      userId: 'adrian', now: NOW2, providers: [paidScoped, paidNative], hasCredential: () => true,
+    });
+    expect('provider' in chosen && chosen.provider.id).toBe('paid_native');
+  });
+
+  it('never picks a source whose key this deployment does not have', () => {
+    const chosen = chooseProvider({ bbox: [19.8, 49.9, 20.2, 50.2] }, {
+      userId: 'adrian', now: NOW2,
+      providers: [paidScoped, paidNative],
+      hasCredential: p => p.id === 'paid_scoped',
+    });
+    expect('provider' in chosen && chosen.provider.id).toBe('paid_scoped');
+  });
+
+  /* A country question to a box-only table, say. Refused by name rather than
+     answered by whichever source happened to be first. */
+  it('refuses by name when no source can express the question', () => {
+    const boxOnly = provider({ id: 'box_only', ...caps({ bbox: true, country: false }) });
+    const chosen = chooseProvider({ country: 'PL' }, {
+      userId: 'adrian', now: NOW2, providers: [boxOnly], hasCredential: () => true,
+    });
+    expect('refusal' in chosen && chosen.refusal).toBe('capability_unsupported');
+  });
+
+  it('refuses by name when every source is keyless of a key', () => {
+    const chosen = chooseProvider({ bbox: [19.8, 49.9, 20.2, 50.2] }, {
+      userId: 'adrian', now: NOW2, providers: [paidNative], hasCredential: () => false,
+    });
+    expect('provider' in chosen, 'picked a source it has no key for').toBe(false);
+  });
+
+  /* The order must not wander between runs: the same question asked twice must
+     reach the same source, or the cache never warms at all. */
+  it('is stable, so the same question reaches the same source twice', () => {
+    const a = pick();
+    const b = pick();
+    expect('provider' in a && a.provider.id).toBe('provider' in b && b.provider.id);
   });
 });

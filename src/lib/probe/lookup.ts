@@ -467,6 +467,91 @@ function anchorFor(plan: ProbePlan): Anchor | null {
  */
 const TIMEOUT_MESSAGE = /\babort|timed?[\s_-]*out|timeout|ETIMEDOUT|ESOCKETTIMEDOUT|ECONNRESET/i;
 
+/**
+ * ── WHICH SOURCE TO ASK, WHEN THE CALLER DID NOT SAY ──
+ *
+ * THE FAULT THIS WAS CUT FOR, read across two logs. The pane had already
+ * fetched worldnews for Warsaw and drawn it. The operator hid the layer and
+ * asked the brain about Warsaw. The brain picked `gdelt` — because its tool
+ * description told it to — which is a DIFFERENT cache key, so nothing was warm,
+ * so the globe spent twenty-five seconds pulling a fresh world export to answer
+ * a question it had already answered. The brain gave up at its own timeout and
+ * reported the globe unreachable, while the globe was busy answering.
+ *
+ * The caller was never in a position to choose well. It cannot see which
+ * provider is warm, which has a key on this deployment, or which can express the
+ * scope it is asking about — all three live here. So a caller that does not
+ * insist on a source no longer picks one, and this does:
+ *
+ *   1. ALREADY IN HAND. Every candidate is planned — planning is pure and free —
+ *      and its cache probed. A warm answer is returned by whichever provider
+ *      holds it, at no cost and no latency, which is the whole point.
+ *   2. FREE BEFORE PAID. Then a keyless source, so an unconfigured rig still
+ *      answers and no allowance is spent finding that out.
+ *   3. POSITIONED BEFORE SCOPED. Then a source that says where a thing happened
+ *      over one that only says which area it concerns — a pin is worth more than
+ *      a marker, and the tiers already record which is which.
+ *
+ * A caller that DOES name a provider still gets exactly that one: "what does
+ * ACLED say" is a real question and this must not quietly answer a different
+ * one.
+ */
+export interface ProviderChoice {
+  provider: ProbeProvider;
+  /** True when this provider's answer is already cached for this question. */
+  warm: boolean;
+}
+
+export function chooseProvider(
+  input: Omit<ProbeInput, 'provider'>,
+  ctx: LookupContext = {},
+): ProviderChoice | ProbeRefused {
+  const now = ctx.now ?? Date.now();
+  const table = ctx.providers ?? PROBE_PROVIDERS;
+  const hasCredential = ctx.hasCredential
+    ?? (p => p.credentialEnv === null || Boolean(process.env[p.credentialEnv]?.trim()));
+
+  const usable: { provider: ProbeProvider; plan: ProbePlan }[] = [];
+  let lastRefusal: ProbeRefused | null = null;
+
+  for (const provider of table) {
+    // Planning is pure: it spends nothing and answers "could this provider even
+    // be asked this question", which is precisely what has to be known first.
+    const planned = planLookup({ ...input, provider: provider.id }, ctx);
+    if (!planned.ok) {
+      // Kept so a caller for whom NOTHING works is told why by a real refusal
+      // rather than a shrug. A capability mismatch is the useful one to report.
+      if (planned.refusal !== 'no_credential' || lastRefusal === null) lastRefusal = planned;
+      continue;
+    }
+    if (!hasCredential(provider)) continue;
+    usable.push({ provider, plan: planned.plan });
+  }
+
+  if (usable.length === 0) {
+    return lastRefusal ?? refuse(
+      'capability_unsupported',
+      'no configured provider can answer that question: check the scope, the topic, and which keys this deployment has',
+    );
+  }
+
+  // 1. Anything already in hand, whoever holds it.
+  for (const { provider, plan } of usable) {
+    if (peekProbe(plan.cacheKey, now)) return { provider, warm: true };
+  }
+
+  // 2 and 3. Free first, then positioned, then whatever is left — a stable
+  // order so the same question does not wander between sources run to run.
+  const rank = (p: ProbeProvider): number => {
+    if (p.credentialEnv === null) return 0;
+    if (p.geoTier === 'native') return 1;
+    if (p.geoTier === 'region' || p.geoTier === 'entity') return 2;
+    return 3; // scoped: one marker for the area, which is the weakest answer
+  };
+  const best = [...usable].sort((a, b) => rank(a.provider) - rank(b.provider))[0]!;
+  return { provider: best.provider, warm: false };
+}
+
 function refusalFor(e: unknown, providerId: string): ProbeRefused {
   const tagged = (e as { probeRefusal?: string } | null)?.probeRefusal;
   if (tagged === 'quota_exhausted') {

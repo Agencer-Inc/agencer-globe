@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { jsonUtf8 } from '@/lib/json-utf8';
-import { planLookup, runLookup } from '@/lib/probe/lookup';
+import { chooseProvider, planLookup, runLookup } from '@/lib/probe/lookup';
 import { fetchProbeBody } from '@/lib/probe/fetch-body';
 import { parseParams, paramsQuery } from '@/lib/probe/params';
 import { probeDoorEnabled, PROBE_DOOR_FLAG } from '@/lib/probe/settings';
@@ -129,6 +129,8 @@ export async function GET(request: NextRequest) {
   const limit = Number(search.get('limit'));
 
   const base = {
+    // Omitted means "you choose" — see chooseProvider. The pane always names
+    // one (its source list is the choice), so this is for any other caller.
     provider: search.get('provider') ?? undefined,
     bbox: params.bbox ?? undefined,
     country: params.country ?? undefined,
@@ -140,7 +142,13 @@ export async function GET(request: NextRequest) {
   // names itself. See the note at the top of this file.
   const ctx = { userId: request.headers.get(USER_HEADER) || PANE_USER };
 
-  let planned = planLookup({ ...base, place: params.place ?? undefined }, ctx);
+  let withProvider = base;
+  if (!base.provider) {
+    const chosen = chooseProvider({ ...base, place: params.place ?? undefined }, ctx);
+    if ('provider' in chosen) withProvider = { ...base, provider: chosen.provider.id };
+  }
+
+  let planned = planLookup({ ...withProvider, place: params.place ?? undefined }, ctx);
 
   /* THE FIVE HAND ROWS ARE A SHORTCUT, NOT THE WHOLE EARTH.
      planLookup knows paris, tokyo, japan, ankara and istanbul, and refuses
@@ -153,7 +161,7 @@ export async function GET(request: NextRequest) {
     try {
       const bbox = await geocodeToBbox(params.place, request.nextUrl.origin);
       if (bbox) {
-        planned = planLookup({ ...base, bbox }, ctx);
+        planned = planLookup({ ...withProvider, bbox }, ctx);
       } else {
         return jsonUtf8(
           {
