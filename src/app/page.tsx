@@ -1119,8 +1119,11 @@ export default function Dashboard() {
           probeSources,
           probeStatus,
           /* Where the camera actually is, read back off the map rather than
-             inferred from the last fly_to that was SENT. Null until it has
-             settled once, which is honest: before that there is no position. */
+             inferred from the last fly_to that was SENT. OsirisMap reports its
+             centre on moveend (onMapCenter) and its zoom with it
+             (onViewStateChange), so both are settled values rather than
+             per-drag-frame ones. Null until it has settled once, which is
+             honest: before that there is no position. */
           camera: mapCenter
             ? {
                 lat: mapCenter.lat, lng: mapCenter.lng, zoom: mapView.zoom,
