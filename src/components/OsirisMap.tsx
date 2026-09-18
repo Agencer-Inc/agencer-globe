@@ -19,7 +19,7 @@ import { genericLayers, popupLayers, popupLayerIds } from '@/lib/layers-catalog'
 import {
   paintIds, paintLayerIds, circlePaint, labelLayout, labelPaint, rowsToFeatureCollection,
 } from '@/lib/layer-paint';
-import { popupHtml } from '@/lib/layer-popup';
+import { popupHtml, type PopupSpec } from '@/lib/layer-popup';
 
 /** The catalogue fields the satellite layer and its popup actually read. */
 interface SatelliteRow {
@@ -88,6 +88,14 @@ interface OsirisMapProps {
   navigating?: boolean;
   /** Corroborated endpoint airports for watched aircraft, keyed by icao24. */
   aircraftAirports?: Record<string, Array<{ icao: string; iata?: string; city?: string; lat: number; lng: number }>>;
+  /** Open this feature's popup. Bumping `ts` re-opens it even for the same id,
+   *  because "show me that pin again" after the operator closed it is a real
+   *  ask and a bare id would be a silent no-op the second time. */
+  openFeature?: { layer: string; id: string; ts: number } | null;
+  /** Which popup is open, reported upward so the page can say so. Called with
+   *  null when it closes — a closed popup still reported as open is exactly the
+   *  kind of false state this whole effort exists to remove. */
+  onFeatureOpen?: (f: { layer: string; id: string; label: string; lat: number; lng: number } | null) => void;
 }
 
 function computeSolarTerminator(): [number, number][] {
@@ -112,7 +120,25 @@ function computeSolarTerminator(): [number, number][] {
 
 const EMPTY_FC = { type: 'FeatureCollection' as const, features: [] };
 
-function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, fitBounds = null, projection = 'globe', terrainEnabled = false, terrainRetry = 0, terrainFocus = 0, onTerrainStatusChange, mapStyle = 'dark', sweepData, scanTargets = [], demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], drawMode = null, onDrawComplete, onDrawProgress, onDrawCancel, drawCommand = null, onMapCenter, route = null, userLocation = null, followUser = false, onFollowInterrupt, navigating = false, aircraftAirports = {} }: OsirisMapProps) {
+/**
+ * A human label for a reported-open feature.
+ *
+ * The popup's own titleField is preferred — it is what the popup itself
+ * displays as its heading, so it is the honest answer to "which pin is that".
+ * Absent or blank (a row with no title still gets a popup, per popupHtml's own
+ * comment), fall back through the field names generic rows actually use.
+ */
+function popupLabel(props: Record<string, unknown>, spec: PopupSpec): string {
+  const val = props[spec.titleField];
+  if (typeof val === 'string' && val.trim() !== '') return val;
+  for (const key of ['label', 'title', 'name']) {
+    const v = props[key];
+    if (typeof v === 'string' && v.trim() !== '') return v;
+  }
+  return '';
+}
+
+function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, fitBounds = null, projection = 'globe', terrainEnabled = false, terrainRetry = 0, terrainFocus = 0, onTerrainStatusChange, mapStyle = 'dark', sweepData, scanTargets = [], demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], drawMode = null, onDrawComplete, onDrawProgress, onDrawCancel, drawCommand = null, onMapCenter, route = null, userLocation = null, followUser = false, onFollowInterrupt, navigating = false, aircraftAirports = {}, openFeature = null, onFeatureOpen }: OsirisMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
@@ -2532,15 +2558,18 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       const row = byCircleId.get(feature.layer.id);
       if (!row?.paint.popup) return;
 
+      const props = (feature.properties ?? {}) as Record<string, unknown>;
+      const [lng, lat] = (feature.geometry as GeoJSON.Point).coordinates as [number, number];
+
       popupRef.current?.remove();
-      popupRef.current = new maplibregl.Popup({ closeButton: true, maxWidth: '360px', offset: 14 })
-        .setLngLat((feature.geometry as GeoJSON.Point).coordinates as [number, number])
-        .setHTML(popupHtml(
-          (feature.properties ?? {}) as Record<string, unknown>,
-          row.paint.popup,
-          { source: row.source, licence: row.licence },
-        ))
+      const popup = new maplibregl.Popup({ closeButton: true, maxWidth: '360px', offset: 14 })
+        .setLngLat([lng, lat])
+        .setHTML(popupHtml(props, row.paint.popup, { source: row.source, licence: row.licence }))
         .addTo(map);
+      popupRef.current = popup;
+
+      onFeatureOpen?.({ layer: row.id, id: String(props.id ?? ''), label: popupLabel(props, row.paint.popup), lat, lng });
+      popup.on('close', () => { onFeatureOpen?.(null); });
     };
 
     const onEnter = () => { map.getCanvas().style.cursor = 'pointer'; };
@@ -2556,6 +2585,43 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       map.off('mouseleave', ids, onLeave);
     };
   }, [mapReady]);
+
+  /* ── OPEN A PIN BECAUSE SOMETHING ASKED, NOT BECAUSE SOMEBODY CLICKED ──
+     Popups were a click handler and nothing else, so "open that pin" was not a
+     capability this app had — while the brain was telling operators it had done
+     it. This is the other way in.
+
+     THE ROW COMES FROM `data`, NOT FROM queryRenderedFeatures. The camera is
+     usually still moving when a pin is asked for — the brain frames a place and
+     opens a pin in one breath — and a rendered-feature query answers about the
+     viewport as it is RIGHT NOW, which is the wrong question. The rows are the
+     truth whatever the camera is doing. */
+  useEffect(() => {
+    if (!mapReady || !mapRef.current || !openFeature) return;
+    const map = mapRef.current;
+
+    const row = popupLayers().find(r => r.id === openFeature.layer);
+    if (!row?.paint.popup) return;
+
+    const rows = data?.[row.paint.dataKey];
+    const list = Array.isArray(rows) ? rows : [];
+    const match = list.find((r: any) => r && String(r.id) === openFeature.id);
+    if (!match) return;
+
+    const lat = Number(match.lat);
+    const lng = Number(match.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+    popupRef.current?.remove();
+    const popup = new maplibregl.Popup({ closeButton: true, maxWidth: '360px', offset: 14 })
+      .setLngLat([lng, lat])
+      .setHTML(popupHtml(match as Record<string, unknown>, row.paint.popup, { source: row.source, licence: row.licence }))
+      .addTo(map);
+    popupRef.current = popup;
+
+    onFeatureOpen?.({ layer: row.id, id: openFeature.id, label: popupLabel(match as Record<string, unknown>, row.paint.popup), lat, lng });
+    popup.on('close', () => { onFeatureOpen?.(null); });
+  }, [mapReady, openFeature, data, onFeatureOpen]);
 
   // ── DRAWN POLYGONS ──
   useEffect(() => {

@@ -328,6 +328,10 @@ export default function Dashboard() {
      one by making this effect run again, rather than by a second code path that
      builds the body differently and could drift from the one above. */
   const [reportNonce, setReportNonce] = useState(0);
+  const [openFeature, setOpenFeature] = useState<{ layer: string; id: string; ts: number } | null>(null);
+  const [selectedFeature, setSelectedFeature] = useState<
+    { layer: string; id: string; label: string; lat: number; lng: number } | null
+  >(null);
   /* What a PARAMETERISED layer has been asked about, kept separate from
      activeLayers on purpose. activeLayers is a boolean per key and IS the
      control door's runtime vocabulary — the door validates against its keys, so
@@ -1149,9 +1153,7 @@ export default function Dashboard() {
             selected: selectedPolygon,
             drawMode,
           },
-          // Phase 3 fills this. Until then null is the true answer: nothing can
-          // open a pin, so nothing is open by our doing.
-          selectedFeature: null,
+          selectedFeature,
           activeCamera: activeCamera ? { id: String(activeCamera.id), name: String(activeCamera.name ?? '') } : null,
         })),
         keepalive: true,
@@ -1165,7 +1167,7 @@ export default function Dashboard() {
     showScmPanel, showIntel, showDrawing, showDesktopSearch, showDirections,
     showRemote, showArcGIS, mobilePanel, isFullscreen, mapProjection, mapStyle,
     osirisTheme, terrainFocus, terrainStatus, drawnPolygons, selectedPolygon,
-    drawMode, activeCamera, reportNonce,
+    drawMode, activeCamera, reportNonce, selectedFeature,
   ]);
 
   // ── LAYER-AWARE POLLING — only poll data for active layers ──
@@ -1399,6 +1401,8 @@ export default function Dashboard() {
           theme={osirisTheme}
           arcgisLayers={arcgisLayers.filter(l => l.visible).map(l => ({ id: l.id, title: l.title, geojson: l.geojson, color: l.color, opacity: l.opacity }))}
           onMapCenter={setMapCenter}
+          openFeature={openFeature}
+          onFeatureOpen={setSelectedFeature}
           route={activeRoute}
           userLocation={
             navSession && navProgress
