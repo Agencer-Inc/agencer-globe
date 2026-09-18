@@ -39,6 +39,19 @@ export interface ProbeCapability {
   since: boolean;
   /** The largest page the upstream returns in one call. */
   maxPerCall: number;
+  /**
+   * Days of history to ask for when the caller named no window.
+   *
+   * Only for a vendor that REFUSES a question with no conditions at all.
+   * Event Registry answers `{"error":"No valid conditions were provided in
+   * query part: {}"}` — with HTTP 200 — to a world-news ask, and an empty
+   * result that is really a rejected query reads as "no news today". Declaring
+   * a window gives every such question one true condition to stand on.
+   *
+   * Requires `since`. planLookup fills it from its injected clock, so request()
+   * stays a pure builder.
+   */
+  minWindowDays?: number;
 }
 
 export interface ProbeProvider {

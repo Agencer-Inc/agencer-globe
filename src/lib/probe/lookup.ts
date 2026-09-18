@@ -201,6 +201,24 @@ export function planLookup(input: ProbeInput, ctx: LookupContext = {}): PlanOutc
     since = bucket;
   }
 
+  /* A VENDOR THAT REFUSES AN UNCONDITIONED QUESTION.
+     Event Registry answers `{"error":"No valid conditions were provided in
+     query part: {}"}` — HTTP 200, no rows — when a request carries no keyword,
+     no location and no date. A world-news ask carries none of those by
+     definition, so without this every global lookup came back empty and looked
+     like quiet news rather than a rejected query.
+
+     A date window is the cheapest condition that is true of every question, and
+     it is filled HERE rather than in the adapter so request() stays pure: the
+     clock is ctx.now, which a test injects. Providers that do not declare one
+     are untouched. */
+  if (since === null && provider.capability.minWindowDays !== undefined) {
+    since = sinceBucket(
+      new Date(now - provider.capability.minWindowDays * 86_400_000).toISOString(),
+      now,
+    );
+  }
+
   // ── limit ──────────────────────────────────────────────────────────────
   let limitRequested = PROBE_DEFAULT_LIMIT;
   if (input.limit !== undefined && input.limit !== null) {

@@ -65,6 +65,19 @@ export function requestWorldNews(plan: ProbePlan, credential: string): ProbeRequ
   const url = new URL('/search-news', `https://${HOST}`);
 
   if (plan.topic) url.searchParams.set('text', plan.topic);
+  else {
+    /* THE VENDOR REFUSES A QUESTION WITH NO FILTER ON IT.
+       Measured live: a call carrying only a limit and a sort is answered
+       `HTTP 400 — At least one of the following filters must be set: text,
+       source-country, language`. A world-news ask has no text and no country by
+       definition, so language is the only one of the three it can honestly
+       supply, and without it the layer cannot pull at all.
+
+       Note what this narrows it to: English-language coverage, not "the
+       world's news". `location-filter` does NOT satisfy the vendor's rule — it
+       is not one of the three — so a box alone still needs this. */
+    url.searchParams.set('language', 'en');
+  }
 
   // "latitude,longitude,radius in kilometers" — the documented format, and the
   // documented example carries the spaces this omits, which the API accepts.

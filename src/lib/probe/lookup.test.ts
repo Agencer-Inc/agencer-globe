@@ -6,7 +6,7 @@ import {
 } from './lookup';
 import type { ProbeCapability, ProbeProvider } from './provider';
 import { PROBE_REFUSALS } from './types';
-import { explain, MAX_ERROR_BODY } from './fetch-body';
+import { explain, fetchProbeBody, MAX_ERROR_BODY } from './fetch-body';
 import { budgetSpent, resetBudget } from './budget';
 import { clearProbeCache } from './probe-cache';
 
@@ -382,5 +382,52 @@ describe('the ledger against an upstream that will not answer', () => {
       expect(out.ok ? '' : out.refusal).toBe('provider_timeout');
     }
     expect(budgetSpent('fake_news', NOW)).toBe(0);
+  });
+});
+
+/* ── ONE CONTENT-TYPE, NOT TWO SPELLINGS OF IT ──
+   fetchProbeBody applied its JSON default as `{ ...headers, 'Content-Type': … }`.
+   Object keys are case-sensitive so a lower-case `content-type` from an adapter
+   survived alongside it; header NAMES are case-insensitive, so undici joined
+   them and sent `content-type: application/json, application/json`.
+
+   No parser accepts that. Event Registry read the body as empty, found no
+   apiKey in it, and answered 401 "User is not logged in" — an authentication
+   failure for a request whose key was present and correct, which is an hour
+   spent checking a key that was never the problem. Byte-identical bodies sent
+   with a single header returned 200 and 25 positioned events. */
+describe('the JSON header a POST adapter may already have set', () => {
+  const capture = async (headers: Record<string, string>) => {
+    let seen: Headers | undefined;
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (_u: unknown, init: RequestInit) => {
+      seen = new Headers(init.headers as HeadersInit);
+      return { ok: true, status: 200, json: async () => ({}), text: async () => '' } as unknown as Response;
+    }) as typeof fetch;
+    try {
+      await fetchProbeBody({ url: 'https://x.example/', headers, method: 'POST', body: { a: 1 } }, 1000);
+    } finally {
+      globalThis.fetch = original;
+    }
+    return seen!.get('content-type');
+  };
+
+  it('does not send the media type twice when the adapter set it lower-case', async () => {
+    expect(await capture({ 'content-type': 'application/json' })).toBe('application/json');
+  });
+
+  it('nor when the adapter set it in the canonical case', async () => {
+    expect(await capture({ 'Content-Type': 'application/json' })).toBe('application/json');
+  });
+
+  it('still supplies one when the adapter set none', async () => {
+    expect(await capture({ Accept: 'application/json' })).toBe('application/json');
+  });
+
+  /* An adapter that deliberately posts something else keeps it, rather than
+     having JSON stapled on beside it. */
+  it('leaves an adapter’s own media type alone', async () => {
+    expect(await capture({ 'content-type': 'application/x-www-form-urlencoded' }))
+      .toBe('application/x-www-form-urlencoded');
   });
 });

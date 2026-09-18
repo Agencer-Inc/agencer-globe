@@ -329,6 +329,13 @@ export default function Dashboard() {
      growing its values into objects would change what a layer id means. A
      parameterised row's on/off still lives there; only its question lives here. */
   const [layerParams, setLayerParams] = useState<Record<string, LayerParams>>({});
+
+  /* Which SOURCES a parameterised layer is currently pulling from, per layer:
+     { news_probe: ['gdelt', 'eventregistry'] }.
+     Empty by default and deliberately so — every one of these is metered, and a
+     news layer that started by dialling eight vendors would spend a day's
+     allowance on eight of them before anyone had seen a single pin. */
+  const [probeSources, setProbeSources] = useState<Record<string, string[]>>({});
   // Server-side capability flags — gate layers that need credentials.
   const selectFlatMap = () => {
     setActiveLayers(prev => ({ ...prev, terrain_elevation: false, terrain_3d: false }));
@@ -786,6 +793,25 @@ export default function Dashboard() {
 
   // ── LAYER-AWARE DATA LOADING — only fetch when layer is toggled ON ──
   const layerFetchedRef = useRef<Set<string>>(new Set());
+
+  /* Rows per parameterised layer, PER SOURCE: { news_probe: { gdelt: [...] } }.
+     Kept apart so a source can be switched off and its pins removed without
+     re-asking the ones still on — and so two sources answering at different
+     speeds do not overwrite each other on the way in. */
+  const probeRowsRef = useRef<Record<string, Record<string, unknown[]>>>({});
+
+  /** Every enabled source's rows, in the order the buckets were filled. */
+  const flattenProbeRows = useCallback((layerId: string): unknown[] => {
+    const bucket = probeRowsRef.current[layerId];
+    if (!bucket) return [];
+    return Object.values(bucket).flat();
+  }, []);
+
+  /** Re-publish a layer's rows after a source was removed. */
+  const mergeProbeRows = useCallback((layerId: string, dataKey: string) => {
+    dataRef.current = { ...dataRef.current, [dataKey]: flattenProbeRows(layerId) };
+    setDataVersion(v => v + 1);
+  }, [flattenProbeRows]);
   useEffect(() => {
     if (!activeLayers.cctv) return;
     return loadCameraCatalog(cameras => {
@@ -845,22 +871,59 @@ export default function Dashboard() {
          switched on. */
       if (row.probe) {
         const params = layerParams[row.id] ?? EMPTY_PARAMS;
-        if (!hasScope(params)) continue;
 
-        /* paramsKey opens with the provider, so switching upstream is a new
-           question and fetches again rather than re-drawing the last one's rows
-           under a different name. */
-        const key = `${row.id}|${paramsKey(params)}`;
-        if (layerFetchedRef.current.has(key)) continue;
+        /* ── ONE CALL PER SOURCE THE OPERATOR TICKED ──
+           A news layer is not one upstream. Each source has its own key, its
+           own quota, its own geo tier and its own idea of where a story is, and
+           the whole point of the sub-menu is to turn them on one at a time and
+           see which of them actually answers. So this fans out: one request per
+           enabled source, each kept in its own bucket, and the layer's rows are
+           the buckets concatenated.
 
-        // The catalogue names the default; the panel may override it.
-        const provider = params.provider ?? row.probe.provider;
+           Merged rather than overwritten because they all paint through one
+           dataKey. Writing straight to it would mean the last provider to
+           answer erased every other one — the sources would appear to work
+           alone and vanish together. */
+        const sources = probeSources[row.id] ?? [];
+
+        /* A source switched OFF takes its pins with it, and leaves the others
+           alone. Pruning the bucket is the whole removal: nothing is re-asked,
+           so turning one off costs nothing and turning it back on is a cache
+           hit rather than a second call. */
+        const held = probeRowsRef.current[row.id];
+        if (held) {
+          let pruned = false;
+          for (const gone of Object.keys(held).filter(p => !sources.includes(p))) {
+            delete held[gone];
+            pruned = true;
+          }
+          if (pruned) mergeProbeRows(row.id, dataKey);
+        }
+
+        if (sources.length === 0) continue;
+
+        /* NO SCOPE IS A LEGITIMATE QUESTION HERE. "What is happening in the
+           world" names no place, and every one of these sources answers it —
+           that is the shape the globe wants. A place still narrows it when one
+           is given; it is simply no longer required before anything is asked. */
         const query = paramsQuery(params);
-        fetchEndpoint(
-          `${row.appRoute}?provider=${encodeURIComponent(provider)}&${query}`,
-          (d: Record<string, unknown>) => ({ [dataKey]: d[rowsKey] }),
-        );
-        layerFetchedRef.current.add(key);
+
+        for (const provider of sources) {
+          /* paramsKey opens with the provider, so each source is its own
+             question and two of them never share a fetch-once key. */
+          const key = `${row.id}|${paramsKey({ ...params, provider })}`;
+          if (layerFetchedRef.current.has(key)) continue;
+
+          fetchEndpoint(
+            `${row.appRoute}?provider=${encodeURIComponent(provider)}${query ? `&${query}` : ''}`,
+            (d: Record<string, unknown>) => {
+              const bucket = probeRowsRef.current[row.id] ?? (probeRowsRef.current[row.id] = {});
+              bucket[provider] = Array.isArray(d[rowsKey]) ? d[rowsKey] as unknown[] : [];
+              return { [dataKey]: flattenProbeRows(row.id) };
+            },
+          );
+          layerFetchedRef.current.add(key);
+        }
         continue;
       }
 
@@ -962,7 +1025,9 @@ export default function Dashboard() {
 
     // layerParams is a dependency because a parameterised row refetches when
     // its question changes, not only when it is switched on.
-  }, [activeLayers, layerParams]);
+    // probeSources belongs here: ticking a source IS the request to fetch it,
+    // and untucking one is the request to take its pins off.
+  }, [activeLayers, layerParams, probeSources]);
 
   // ── LAYER-AWARE POLLING — only poll data for active layers ──
   useEffect(() => {
@@ -1357,7 +1422,7 @@ export default function Dashboard() {
 
 
       {/* ── NEW SIDEBAR (Root Level) ── */}
-      {!isMobile && <LayerPanel {...terrainPanelProps} data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} layerParams={layerParams} setLayerParams={setLayerParams} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />}
+      {!isMobile && <LayerPanel {...terrainPanelProps} data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} layerParams={layerParams} setLayerParams={setLayerParams} probeSources={probeSources} setProbeSources={setProbeSources} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />}
 
 
 
@@ -1735,7 +1800,7 @@ export default function Dashboard() {
                           <div><div className="hud-label" style={{fontSize:'9px'}}>NUC</div><div className="hud-value text-[10px]" style={{color:'var(--accent-nuclear)'}}>{(data.infrastructure?.length||0)}</div></div>
                         </div>
                       </div>
-                      <LayerPanel {...terrainPanelProps} data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} layerParams={layerParams} setLayerParams={setLayerParams} isMobile={true} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />
+                      <LayerPanel {...terrainPanelProps} data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} layerParams={layerParams} setLayerParams={setLayerParams} probeSources={probeSources} setProbeSources={setProbeSources} isMobile={true} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />
                       <div className="mt-8">
                         <ViewPresets onNavigate={(lat, lng, zoom) => { setFlyToLocation({ lat, lng, zoom, ts: Date.now() }); setMobilePanel(null); }} />
                       </div>

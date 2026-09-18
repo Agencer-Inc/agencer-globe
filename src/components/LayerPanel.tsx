@@ -10,7 +10,6 @@ import {
 import StyleStudio from './StyleStudio';
 import { TERRAIN_MIN_ZOOM, type TerrainStatus } from '@/lib/map-terrain';
 import { EMPTY_PARAMS, type LayerParams } from '@/lib/probe/params';
-import { osirisLayer } from '@/lib/layers-catalog';
 
 /** One row of GET /api/earth/lookup, which is where this list comes from. */
 interface ProbeProviderOption {
@@ -38,21 +37,34 @@ interface ProbeProviderOption {
  */
 function ProbeScopeBox({
   layerKey,
-  defaultProvider,
   params,
   setLayerParams,
+  sources,
+  setProbeSources,
 }: {
   layerKey: string;
-  /** The catalogue's choice, used until the operator picks something else. */
-  defaultProvider: string;
   params?: LayerParams;
   setLayerParams: React.Dispatch<React.SetStateAction<Record<string, LayerParams>>>;
+  /** The source ids currently switched on for this layer. */
+  sources: string[];
+  setProbeSources: React.Dispatch<React.SetStateAction<Record<string, string[]>>>;
 }) {
   const committed = params ?? EMPTY_PARAMS;
   const [place, setPlace] = useState(committed.place ?? '');
   const [topic, setTopic] = useState(committed.topic ?? '');
-  const [provider, setProvider] = useState(committed.provider ?? defaultProvider);
   const [options, setOptions] = useState<ProbeProviderOption[] | null>(null);
+
+  /* Ticking a source IS the request to fetch it; there is no second "go".
+     A place or a topic still needs the button below, because typing one letter
+     at a time would otherwise be one paid call per keystroke. */
+  const toggleSource = (id: string) =>
+    setProbeSources(prev => {
+      const on = prev[layerKey] ?? [];
+      return {
+        ...prev,
+        [layerKey]: on.includes(id) ? on.filter(p => p !== id) : [...on, id],
+      };
+    });
 
   /* WHICH UPSTREAMS EXIST IS THE SERVER'S ANSWER, NOT A LIST TYPED HERE.
      GET /api/earth/lookup enumerates every provider with its capability and
@@ -71,47 +83,94 @@ function ProbeScopeBox({
     return () => { alive = false; };
   }, []);
 
+  /* The scope applies to every source that is on. Narrowing is a NEW question
+     for each of them, so it re-asks them all — which is why it waits for a
+     deliberate submit rather than firing per keystroke. */
   const commit = (e: React.FormEvent) => {
     e.preventDefault();
     setLayerParams(prev => ({
       ...prev,
       [layerKey]: {
         ...EMPTY_PARAMS,
-        provider,
         place: place.trim() || null,
         topic: topic.trim() || null,
       },
     }));
   };
 
-  const chosen = options?.find(o => o.id === provider);
-  /* Presence is necessary, not sufficient: one provider exchanges what is in
-     the env for a token, so a present variable still has a live call ahead of
-     it. Said here rather than discovered as a 503. */
-  const usable = chosen ? chosen.keyless || chosen.credentialPresent : true;
-
   const dirty = (place.trim() || null) !== committed.place
-    || (topic.trim() || null) !== committed.topic
-    || provider !== (committed.provider ?? defaultProvider);
+    || (topic.trim() || null) !== committed.topic;
+
+  /** Has an area actually been committed? Scoped sources need one to say anything. */
+  const scoped = Boolean(committed.place || committed.country || committed.bbox);
 
   return (
     <form onSubmit={commit} className="pl-[22px] pr-1 pb-2 flex flex-col gap-1">
-      <select
-        value={provider}
-        onChange={e => setProvider(e.target.value)}
-        aria-label="Which source to ask"
-        className="w-full bg-white/[0.04] border border-white/10 rounded px-2 py-1 text-[10px] font-mono text-white/80 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/30"
-      >
-        {options === null
-          ? <option value={provider}>{provider}</option>
-          : options.map(o => (
-              <option key={o.id} value={o.id} className="bg-neutral-900">
-                {o.id}
-                {o.keyless ? ' — free' : o.credentialPresent ? '' : ' — no key'}
-                {o.geoTier === 'scoped' ? ' — one marker' : ''}
-              </option>
-            ))}
-      </select>
+      {/* ── THE SOURCES, ONE SWITCH EACH ──
+          Not a dropdown: these are not alternatives. Each is a separate feed
+          with its own key, its own quota and its own idea of where a story is,
+          and the way to find out which of them actually answers is to turn them
+          on one at a time and watch the map. Every one starts OFF, because
+          eight vendors dialled on first paint is eight allowances spent before
+          anybody has seen a pin. */}
+      <div className="flex flex-col gap-[2px]">
+        <span className="text-[8px] font-mono uppercase tracking-wider text-white/30">
+          Sources — world news, one call each
+        </span>
+        {options === null && (
+          <span className="text-[9px] font-mono text-white/30">loading sources…</span>
+        )}
+        {options?.map(o => {
+          const on = sources.includes(o.id);
+          const hasKey = o.keyless || o.credentialPresent;
+
+          /* A SCOPED SOURCE CANNOT ANSWER "THE WORLD".
+             It never says where a story happened, only which area it concerns,
+             so its answer is one marker for the area asked about — and with no
+             area asked about there is nowhere to put it. Measured: worldnews,
+             newsdata and currents all return rows to a global ask and every
+             one comes back unplaced. Ticking them here would fetch, spend and
+             draw nothing, so they wait until a place is named. */
+          const needsPlace = o.geoTier === 'scoped' && !scoped;
+          // serper and newscatcher refuse a topicless call outright.
+          const needsTopic = o.capability.needsTopic && !(committed.topic ?? '').trim();
+          const usable = hasKey && !needsPlace && !needsTopic;
+          const why = !hasKey ? 'no key' : needsPlace ? 'needs a place' : needsTopic ? 'needs a topic' : '';
+          return (
+            <button
+              key={o.id}
+              type="button"
+              /* An unusable source that is already ON stays clickable, or
+                 removing a place would strand its switch in a state nothing
+                 could undo. */
+              disabled={!usable && !on}
+              onClick={() => toggleSource(o.id)}
+              title={
+                usable
+                  ? `${o.id} — ${o.geoTier === 'scoped' ? 'one marker for the area, stories inside' : 'a pin per row'}`
+                  : !hasKey
+                    ? `${o.id} needs ${o.credentialEnv} in .env`
+                    : needsPlace
+                      ? `${o.id} filters by an area and never says where a story happened — name a place below and it becomes one marker for that area`
+                      : `${o.id} refuses a call with no topic`
+              }
+              className={`flex items-center gap-1.5 px-1 py-[2px] rounded text-[9px] font-mono text-left transition-colors ${
+                on ? 'text-cyan-300 bg-cyan-400/10' : 'text-white/55 hover:text-white hover:bg-white/5'
+              } disabled:opacity-25 disabled:hover:bg-transparent`}
+            >
+              <span className={`w-2 h-2 shrink-0 rounded-[2px] border ${
+                on ? 'bg-cyan-400 border-cyan-300' : 'border-white/25'
+              }`} />
+              <span className="truncate">{o.id}</span>
+              {o.keyless && <span className="text-white/25 shrink-0">free</span>}
+              {/* Said on the row itself, because finding out from an empty map
+                  is finding out too late. */}
+              {why && <span className="text-amber-300/50 shrink-0">{why}</span>}
+              {usable && o.geoTier === 'scoped' && <span className="text-white/25 shrink-0">1 mark</span>}
+            </button>
+          );
+        })}
+      </div>
       <input
         value={place}
         onChange={e => setPlace(e.target.value)}
@@ -128,32 +187,24 @@ function ProbeScopeBox({
       />
       <button
         type="submit"
-        disabled={!dirty || place.trim() === '' || !usable}
+        disabled={!dirty || sources.length === 0}
         className="self-start px-2 py-0.5 rounded text-[9px] font-mono uppercase tracking-wider border border-white/10 text-white/60 hover:text-white hover:bg-white/10 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-white/60 transition-colors"
       >
-        {committed.place ? 'Ask again' : 'Ask'}
+        {committed.place || committed.topic ? 'Narrow again' : 'Narrow'}
       </button>
-      {/* A provider with no key refuses by name at the door. Saying so before
-          the button is pressed beats spending a click to be told. */}
-      {!usable && chosen && (
-        <span className="text-[8px] font-mono text-amber-300/60 leading-snug">
-          {chosen.id} needs {chosen.credentialEnv} in .env before it can be asked.
-        </span>
-      )}
-      {/* A scoped provider filters BY an area and publishes no position per
-          story, so its answer is one marker for the area with the stories in
-          the popup — not a pin per story. Visible here so the difference is a
-          stated property of the source rather than a surprise on the map. */}
-      {chosen?.geoTier === 'scoped' && (
+      {/* Narrowing costs one call PER source that is on, so the number is said
+          rather than left to be discovered on a bill. */}
+      {sources.length > 0 && (
         <span className="text-[8px] font-mono text-white/25 leading-snug">
-          {chosen.id} says which area a story concerns, never where it happened: one marker, stories inside.
+          {sources.length} source{sources.length === 1 ? '' : 's'} on — narrowing re-asks {sources.length === 1 ? 'it' : 'each of them'}.
         </span>
       )}
       {/* The five hand-typed boxes are the whole geography this server has, and
           a miss refuses by name rather than guessing a nearest match. Saying so
-          here beats letting someone discover it as an empty layer. */}
+          here beats letting someone discover it as an empty layer. Leave the
+          place empty for world news, which is what the sources above pull. */}
       <span className="text-[8px] font-mono text-white/25 leading-snug">
-        Known places: paris, tokyo, japan, ankara, istanbul. Anything else is refused rather than guessed.
+        Empty place = the whole world. Named places: paris, tokyo, japan, ankara, istanbul — anything else is refused rather than guessed.
       </span>
     </form>
   );
@@ -167,6 +218,10 @@ interface LayerPanelProps {
    *  activeLayers, which is the control door's vocabulary and stays booleans. */
   layerParams?: Record<string, LayerParams>;
   setLayerParams?: React.Dispatch<React.SetStateAction<Record<string, LayerParams>>>;
+  /** Which sources each parameterised layer is pulling from. Empty by default,
+   *  deliberately: every one of them is metered. */
+  probeSources?: Record<string, string[]>;
+  setProbeSources?: React.Dispatch<React.SetStateAction<Record<string, string[]>>>;
   isMobile?: boolean;
   theme?: 'core' | 'ghost';
   setTheme?: (theme: 'core' | 'ghost') => void;
@@ -357,7 +412,7 @@ function SubLayerStem() {
   );
 }
 
-function LayerPanel({ data, activeLayers, setActiveLayers, layerParams, setLayerParams, isMobile, theme = 'core', setTheme, capabilities = {}, terrainStatus = 'idle', onTerrainRetry, onTerrainFocus, on3DModeSelected }: LayerPanelProps) {
+function LayerPanel({ data, activeLayers, setActiveLayers, layerParams, setLayerParams, probeSources, setProbeSources, isMobile, theme = 'core', setTheme, capabilities = {}, terrainStatus = 'idle', onTerrainRetry, onTerrainFocus, on3DModeSelected }: LayerPanelProps) {
   const [hoveredGroup, setHoveredGroup] = useState<string | null>(null);
   /**
    * A pinned group stays open when the pointer leaves. Hover-only flyouts are
@@ -648,12 +703,13 @@ function LayerPanel({ data, activeLayers, setActiveLayers, layerParams, setLayer
                           </button>
                           {/* Outside the button, not inside it: a text field
                               nested in a button cannot be typed into. */}
-                          {layer.probe && isLayerActive && setLayerParams && (
+                          {layer.probe && isLayerActive && setLayerParams && setProbeSources && (
                             <ProbeScopeBox
                               layerKey={layer.key}
-                              defaultProvider={osirisLayer(layer.key)?.probe?.provider ?? 'gdelt'}
                               params={layerParams?.[layer.key]}
                               setLayerParams={setLayerParams}
+                              sources={probeSources?.[layer.key] ?? []}
+                              setProbeSources={setProbeSources}
                             />
                           )}
                           </div>

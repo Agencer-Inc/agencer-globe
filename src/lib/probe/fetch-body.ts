@@ -64,11 +64,29 @@ export async function fetchProbeBody(
   // provider reuses the ZIP/TSV parser that already exists.
   const method = request.method ?? 'GET';
 
+  /* ONE CONTENT-TYPE, NOT TWO SPELLINGS OF IT.
+     This read `{ ...request.headers, 'Content-Type': 'application/json' }`, and
+     an adapter that had already set `content-type` in lower case kept BOTH:
+     object keys are case-sensitive, so the spread does not overwrite. Headers
+     are case-INsensitive, so undici then joined them and sent
+
+       content-type: application/json, application/json
+
+     which is not a media type any parser accepts. Event Registry read the body
+     as empty, found no apiKey in it, and answered 401 "User is not logged in" —
+     an authentication error for a request whose key was perfectly good and
+     present. Byte-identical bodies sent with a single header returned 200.
+
+     So the default is only applied when the adapter did not state one, compared
+     the way HTTP compares header names. */
+  const headers: Record<string, string> = { ...request.headers };
+  if (method === 'POST' && !Object.keys(headers).some(h => h.toLowerCase() === 'content-type')) {
+    headers['Content-Type'] = 'application/json';
+  }
+
   const res = await fetch(request.url, {
     method,
-    headers: method === 'POST'
-      ? { ...request.headers, 'Content-Type': 'application/json' }
-      : request.headers,
+    headers,
     ...(method === 'POST' ? { body: JSON.stringify(request.body ?? {}) } : {}),
     signal: AbortSignal.timeout(timeoutMs),
     cache: 'no-store',

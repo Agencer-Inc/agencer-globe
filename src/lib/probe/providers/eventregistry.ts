@@ -201,6 +201,13 @@ export const eventRegistryProvider: ProbeProvider = {
     needsTopic: false,
     since: true,
     maxPerCall: 50,
+    /* Measured against the live API: a body carrying no keyword, no location
+       and no date is answered HTTP 200 with
+       `{"error":"No valid conditions were provided in query part: {}"}` and no
+       rows. A world-news ask carries none of those, so it needs a window to be
+       a question at all. Seven days is wide enough that a quiet week still
+       returns something and narrow enough to stay recent. */
+    minWindowDays: 7,
   },
   /** The only keyed source here that states a position per row. */
   geoTier: 'native',
