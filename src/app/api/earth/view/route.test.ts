@@ -135,4 +135,17 @@ describe('readViewState — the wide document', () => {
     expect(s.shapes).toBeNull();
     expect(s.selectedFeature).toBeNull();
   });
+
+  /* THE ROW IS NOT RE-VALIDATED HERE, AND THAT IS THE DESIGN. The pane's own
+     buildPaneReport decides what a question contains, and it has already grown
+     `since`, `country` and `bbox` since this door was written. A second
+     whitelist on this side would silently drop the next field it gains — the
+     four-field fault this door was widened to fix, one level down. The layer
+     ID is still checked, because that one IS a shared contract. */
+  it('passes a question row through whole, without re-validating its fields', () => {
+    const s = readViewState({
+      asked: { news_probe: { place: 123, sources: 'not-an-array', invented: true } },
+    }, 1000);
+    expect(s.asked.news_probe).toEqual({ place: 123, sources: 'not-an-array', invented: true });
+  });
 });

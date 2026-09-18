@@ -56,8 +56,10 @@ export interface GlobeViewState {
   } | null;
   /** What each parameterised layer was last asked about. */
   asked: Record<string, Record<string, unknown>>;
-  /** Per layer, per source: answered, empty, or failed — and why. */
-  layerStatus: Record<string, Record<string, unknown>> | null;
+  /** Per layer, per source: answered, empty, or failed — and why. Only the
+   *  outer shape is checked here (same as chrome/view/shapes below); the
+   *  per-source structure is the pane's to define. */
+  layerStatus: Record<string, unknown> | null;
   /** The page's own furniture: which panels are up. */
   chrome: Record<string, unknown> | null;
   /** Projection, basemap, theme, terrain. */
@@ -143,7 +145,7 @@ export function readViewState(body: unknown, at: number): GlobeViewState {
       ? { lat, lng, zoom, ...(bounds ? { bounds } : {}) }
       : null,
     asked,
-    layerStatus: section(b.layerStatus) as GlobeViewState['layerStatus'],
+    layerStatus: section(b.layerStatus),
     chrome: section(b.chrome),
     view: section(b.view),
     shapes: section(b.shapes),
