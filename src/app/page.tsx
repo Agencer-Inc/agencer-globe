@@ -9,6 +9,9 @@ import { loadCameraCatalog, mergeCameraCatalog } from '@/lib/camera-catalog';
 import { installControlDoor, parseAllowedOrigins, type Command as ControlCommand } from '@/lib/control-door';
 import { type Bbox } from '@/lib/earth/places';
 import { DEFAULT_ACTIVE_LAYERS, genericLayers } from '@/lib/layers-catalog';
+import {
+  EMPTY_PARAMS, hasScope, paramsKey, paramsQuery, type LayerParams,
+} from '@/lib/probe/params';
 import IntelFeed from '@/components/IntelFeed';
 import MarketsPanel from '@/components/MarketsPanel';
 import ScmPanel from '@/components/ScmPanel';
@@ -320,6 +323,12 @@ export default function Dashboard() {
      writing, and the spread means a future one that forgets cannot corrupt the
      module const for the next mount. */
   const [activeLayers, setActiveLayers] = useState({ ...DEFAULT_ACTIVE_LAYERS });
+  /* What a PARAMETERISED layer has been asked about, kept separate from
+     activeLayers on purpose. activeLayers is a boolean per key and IS the
+     control door's runtime vocabulary — the door validates against its keys, so
+     growing its values into objects would change what a layer id means. A
+     parameterised row's on/off still lives there; only its question lives here. */
+  const [layerParams, setLayerParams] = useState<Record<string, LayerParams>>({});
   // Server-side capability flags — gate layers that need credentials.
   const selectFlatMap = () => {
     setActiveLayers(prev => ({ ...prev, terrain_elevation: false, terrain_3d: false }));
@@ -436,6 +445,9 @@ export default function Dashboard() {
         const cameras = dataRef.current?.cameras as Array<{ id: string | number }> | undefined;
         return {
           knownLayerIds: Object.keys(doorState.current.activeLayers),
+          /* Derived from the catalogue, not typed out, so a row that gains a
+             `probe` becomes addressable by the door with it. */
+          parameterisedLayerIds: genericLayers().filter(r => r.probe).map(r => r.id),
           capabilities: doorState.current.capabilities,
           /* null until the catalogue has actually SETTLED, not merely until the
              first batch lands. It arrives region by region, so a partial list
@@ -499,6 +511,15 @@ export default function Dashboard() {
                panel describing something the map is not showing. */
             setDrawnPolygons([]);
             setSelectedPolygon(null);
+            break;
+          case 'set_layer_params':
+            /* Writes the question only. Switching the layer ON stays set_layers'
+               job, so a sender that wants both sends both and each is acked for
+               what it actually did — rather than one verb quietly doing two
+               things and acking once. The fetch follows from the state change,
+               through the same effect a human typing in the panel goes through,
+               so there is one fetch path and not two. */
+            setLayerParams(prev => ({ ...prev, [command.layer]: command.params }));
             break;
           case 'open_camera': {
             const cameras = dataRef.current?.cameras as Array<{ id: string | number }> | undefined;
@@ -797,8 +818,36 @@ export default function Dashboard() {
        deliberately, and layers-catalog's PAINT_EXEMPT names every one that has
        not been, with its reason. */
     for (const row of genericLayers()) {
-      if (activeLayers[row.id] && !layerFetchedRef.current.has(row.id)) {
-        const { dataKey, rowsKey } = row.paint;
+      if (!activeLayers[row.id]) continue;
+      const { dataKey, rowsKey } = row.paint;
+
+      /* A PARAMETERISED ROW is keyed by its parameters, not by its id alone.
+         layerFetchedRef exists to stop a layer refetching on every render, and
+         with a bare id it would also stop the SECOND question ever being asked:
+         switch the layer on for Paris, retype Tokyo, and nothing happens. The
+         key carries the question so a new question is a new fetch and the same
+         question still costs one.
+
+         With no place to ask about it does not fetch at all — no call, no
+         quota, nothing drawn. That is what makes a metered layer safe to leave
+         switched on. */
+      if (row.probe) {
+        const params = layerParams[row.id] ?? EMPTY_PARAMS;
+        if (!hasScope(params)) continue;
+
+        const key = `${row.id}|${paramsKey(params)}`;
+        if (layerFetchedRef.current.has(key)) continue;
+
+        const query = paramsQuery(params);
+        fetchEndpoint(
+          `${row.appRoute}?provider=${encodeURIComponent(row.probe.provider)}&${query}`,
+          (d: Record<string, unknown>) => ({ [dataKey]: d[rowsKey] }),
+        );
+        layerFetchedRef.current.add(key);
+        continue;
+      }
+
+      if (!layerFetchedRef.current.has(row.id)) {
         fetchEndpoint(row.appRoute, (d: Record<string, unknown>) => ({ [dataKey]: d[rowsKey] }));
         layerFetchedRef.current.add(row.id);
       }
@@ -894,7 +943,9 @@ export default function Dashboard() {
     }
 
 
-  }, [activeLayers]);
+    // layerParams is a dependency because a parameterised row refetches when
+    // its question changes, not only when it is switched on.
+  }, [activeLayers, layerParams]);
 
   // ── LAYER-AWARE POLLING — only poll data for active layers ──
   useEffect(() => {
@@ -1289,7 +1340,7 @@ export default function Dashboard() {
 
 
       {/* ── NEW SIDEBAR (Root Level) ── */}
-      {!isMobile && <LayerPanel {...terrainPanelProps} data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />}
+      {!isMobile && <LayerPanel {...terrainPanelProps} data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} layerParams={layerParams} setLayerParams={setLayerParams} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />}
 
 
 
@@ -1667,7 +1718,7 @@ export default function Dashboard() {
                           <div><div className="hud-label" style={{fontSize:'9px'}}>NUC</div><div className="hud-value text-[10px]" style={{color:'var(--accent-nuclear)'}}>{(data.infrastructure?.length||0)}</div></div>
                         </div>
                       </div>
-                      <LayerPanel {...terrainPanelProps} data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} isMobile={true} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />
+                      <LayerPanel {...terrainPanelProps} data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} layerParams={layerParams} setLayerParams={setLayerParams} isMobile={true} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />
                       <div className="mt-8">
                         <ViewPresets onNavigate={(lat, lng, zoom) => { setFlyToLocation({ lat, lng, zoom, ts: Date.now() }); setMobilePanel(null); }} />
                       </div>

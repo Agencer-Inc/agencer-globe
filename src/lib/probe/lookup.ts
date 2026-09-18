@@ -1,0 +1,411 @@
+/**
+ * OSIRIS probe — the lookup door's two halves.
+ *
+ *   planLookup   PURE. Validates, resolves the scope, computes the cache key,
+ *                and returns either a refusal or a fully-determined plan.
+ *   runLookup    IMPURE. Takes a plan, consults the cache, maybe spends a call.
+ *
+ * The split is copied from query.ts on purpose: planQuery is pure, which is why
+ * its test file is 683 lines and touches no network. Everything that can be
+ * decided without I/O is decided in the first half, including — and this is the
+ * one that matters for a metered upstream — WHETHER TO SPEND A CALL AT ALL.
+ * A quota check that lives inside the fetch path is a quota check you cannot
+ * test without a fetch.
+ */
+
+import { bboxProblems, inBbox, resolvePlace, type Bbox } from '../earth/places';
+import { budgetSpent, spendBudget } from './budget';
+import { probeCached, peekProbe } from './probe-cache';
+import { placeRows, bboxCentre, countryPoint, type Anchor } from './geo';
+import { bboxToken, sinceBucket, topicToken } from './params';
+import { providerById, providerCatalogRow, PROBE_PROVIDERS } from './registry';
+import type { ProbePlan, ProbeProvider } from './provider';
+import {
+  refuse, type ProbeAnswer, type ProbeOutcome, type ProbeRefused, type ProbeScope,
+} from './types';
+
+/** The hard ceiling, the same number as the query door's. One rule, not two. */
+export const PROBE_MAX_LIMIT = 50;
+export const PROBE_DEFAULT_LIMIT = 25;
+
+/** The longest topic this door will carry. Past this it is not a topic. */
+export const MAX_TOPIC_LENGTH = 200;
+
+export interface ProbeInput {
+  provider?: unknown;
+  place?: unknown;
+  bbox?: unknown;
+  /** ISO 3166-1 alpha-2. For upstreams that filter by country, not by area. */
+  country?: unknown;
+  topic?: unknown;
+  since?: unknown;
+  limit?: unknown;
+}
+
+export interface LookupContext {
+  /** THE-GATE rule 3: the door names the user. Anonymous is refused by name. */
+  userId?: string | null;
+  now?: number;
+  /** Injected so the pure half can refuse on quota without reading a clock or a ledger. */
+  budgetSpent?: (providerId: string) => number;
+  /** Injected so the pure half can refuse on a missing key without reading env. */
+  hasCredential?: (provider: ProbeProvider) => boolean;
+  /**
+   * The provider table to resolve against. Defaults to the real one.
+   *
+   * Injected so the planner's rules can be pinned against providers built to
+   * break one rule each, without those fixtures having to be real rows in the
+   * shipping table — the same reason planQuery takes a context rather than
+   * reaching for the catalogue directly.
+   */
+  providers?: readonly ProbeProvider[];
+}
+
+export type PlanOutcome = { ok: true; plan: ProbePlan } | ProbeRefused;
+
+/**
+ * The normalisation rules live in params.ts, which imports nothing, so the pane
+ * and this door share ONE definition of "the same question" rather than each
+ * writing its own. Re-exported here because this is where callers look for
+ * them and because the pins were written against these names.
+ */
+export { topicToken, bboxToken, sinceBucket, paramsKey } from './params';
+
+function scopeToken(scope: ProbeScope, bbox: Bbox | null): string {
+  if (scope.kind === 'global') return 'global';
+  if (scope.kind === 'place') return `place:${scope.place}`;
+  if (scope.kind === 'country') return `country:${scope.country}`;
+  return `bbox:${bboxToken(bbox!)}`;
+}
+
+/**
+ * Validate and resolve, or refuse by name. No I/O, no clock beyond ctx.now.
+ *
+ * ORDER MATTERS AND IS PINNED. Quota is checked BEFORE credentials: a caller
+ * who has run out of calls should be told that, not told their key is missing,
+ * because the second is a thing they would go and try to fix.
+ */
+export function planLookup(input: ProbeInput, ctx: LookupContext = {}): PlanOutcome {
+  const now = ctx.now ?? Date.now();
+
+  if (!ctx.userId || String(ctx.userId).trim() === '') {
+    return refuse('anonymous', 'this door names its caller; send the x-osiris-user header');
+  }
+
+  if (typeof input.provider !== 'string' || input.provider.trim() === '') {
+    return refuse('malformed', 'provider must be a non-empty string');
+  }
+  const table = ctx.providers ?? PROBE_PROVIDERS;
+  const provider = providerById(input.provider, table);
+  if (!provider) {
+    return refuse(
+      'unknown_provider',
+      `"${input.provider}" is not a provider this server has. Known: ` +
+        (table.map(p => p.id).join(', ') || '(none configured)'),
+    );
+  }
+
+  // ── scope ──────────────────────────────────────────────────────────────
+  const named = [
+    ['place', input.place],
+    ['bbox', input.bbox],
+    ['country', input.country],
+  ].filter(([, v]) => v !== undefined && v !== null && v !== '');
+
+  if (named.length > 1) {
+    return refuse(
+      'malformed',
+      `name one scope, not ${named.length}: ${named.map(([k]) => k).join(' and ')} cannot all be the answer`,
+    );
+  }
+
+  let scope: ProbeScope = { kind: 'global' };
+  let bbox: Bbox | null = null;
+  let country: string | null = null;
+
+  if (input.bbox !== undefined && input.bbox !== null) {
+    const problems = bboxProblems(input.bbox);
+    if (problems.length) return refuse('malformed', problems.join('; '));
+    bbox = input.bbox as Bbox;
+    scope = { kind: 'bbox', bbox };
+  } else if (input.country !== undefined && input.country !== null && input.country !== '') {
+    if (typeof input.country !== 'string' || !/^[A-Za-z]{2}$/.test(input.country.trim())) {
+      return refuse('malformed', 'country must be an ISO 3166-1 alpha-2 code, like PL or US');
+    }
+    country = input.country.trim().toUpperCase();
+    const point = countryPoint(country);
+    if (!point) {
+      return refuse('place_unknown', `${country} is not a country this server has a point for`);
+    }
+    scope = { kind: 'country', country };
+  } else if (input.place !== undefined && input.place !== null && input.place !== '') {
+    if (typeof input.place !== 'string') {
+      return refuse('malformed', 'place must be a string');
+    }
+    const resolved = resolvePlace(input.place);
+    if (!resolved.ok) return refuse('place_unknown', resolved.detail);
+    bbox = resolved.bbox;
+    scope = { kind: 'place', place: resolved.key };
+  }
+
+  /* THE SCOPE MUST BE ONE THE UPSTREAM CAN ACTUALLY EXPRESS.
+     Several of these providers filter only by country and cannot take a box at
+     all. Asking one about a city box would fetch the world's news and then
+     anchor it at that city — a global answer wearing a local label, which is a
+     worse outcome than refusing. So a box-shaped question to a country-only
+     provider is refused BY NAME, and the detail says what it would take. */
+  if ((scope.kind === 'bbox' || scope.kind === 'place') && !provider.capability.bbox) {
+    return refuse(
+      'capability_unsupported',
+      provider.capability.country
+        ? `${provider.id} filters by country, not by area. Send country: "PL" instead of a place or bbox.`
+        : `${provider.id} cannot be scoped at all; it answers globally only`,
+    );
+  }
+  if (scope.kind === 'country' && !provider.capability.country) {
+    return refuse(
+      'capability_unsupported',
+      `${provider.id} does not filter by country; send a place or a bbox instead`,
+    );
+  }
+
+  // ── topic ──────────────────────────────────────────────────────────────
+  let topic: string | null = null;
+  if (input.topic !== undefined && input.topic !== null && input.topic !== '') {
+    if (typeof input.topic !== 'string') return refuse('malformed', 'topic must be a string');
+    if (input.topic.length > MAX_TOPIC_LENGTH) {
+      return refuse('malformed', `topic is ${input.topic.length} characters; the cap is ${MAX_TOPIC_LENGTH}`);
+    }
+    if (!provider.capability.query) {
+      return refuse('capability_unsupported', `${provider.id} does not accept free text`);
+    }
+    topic = topicToken(input.topic);
+    if (topic === '') topic = null;
+  }
+  if (provider.capability.needsTopic && topic === null) {
+    return refuse(
+      'topic_required',
+      `${provider.id} requires a topic; a topicless call would ask it for everything`,
+    );
+  }
+
+  // ── since ──────────────────────────────────────────────────────────────
+  let since: string | null = null;
+  if (input.since !== undefined && input.since !== null && input.since !== '') {
+    if (typeof input.since !== 'string') return refuse('malformed', 'since must be an ISO-8601 string');
+    if (!provider.capability.since) {
+      return refuse('capability_unsupported', `${provider.id} does not accept a from-date`);
+    }
+    const bucket = sinceBucket(input.since, now);
+    if (!bucket) return refuse('malformed', `since ${JSON.stringify(input.since)} is not a past ISO-8601 instant`);
+    since = bucket;
+  }
+
+  // ── limit ──────────────────────────────────────────────────────────────
+  let limitRequested = PROBE_DEFAULT_LIMIT;
+  if (input.limit !== undefined && input.limit !== null) {
+    if (typeof input.limit !== 'number' || !Number.isInteger(input.limit) || input.limit < 1) {
+      return refuse('malformed', 'limit must be a positive whole number');
+    }
+    limitRequested = input.limit;
+  }
+  const limit = Math.min(limitRequested, PROBE_MAX_LIMIT);
+
+  // ── spend gates, in the order a caller can act on ──────────────────────
+  const spent = (ctx.budgetSpent ?? (id => budgetSpent(id, now)))(provider.id);
+  if (spent >= provider.quota.perDay) {
+    return refuse(
+      'quota_exhausted',
+      `${provider.id} has spent ${spent} of ${provider.quota.perDay} calls today. ` +
+        `The vendor states: ${provider.quota.note}`,
+    );
+  }
+
+  // A keyless provider has nothing to check. Skipped rather than defaulted to
+  // "present", so a provider that DOES need a key can never pass this gate by
+  // having forgotten to name its env var.
+  if (provider.credentialEnv !== null) {
+    const hasCredential = ctx.hasCredential
+      ?? (p => Boolean(p.credentialEnv && process.env[p.credentialEnv]?.trim()));
+    if (!hasCredential(provider)) {
+      return refuse('no_credential', `${provider.credentialEnv} is not set, so ${provider.id} cannot be called`);
+    }
+  }
+
+  const cacheKey = [
+    'probe',
+    provider.id,
+    scopeToken(scope, bbox),
+    topic ?? '-',
+    since ?? '-',
+    // A request for 10 is served from a cached 50, so the bucket is the ceiling
+    // rather than the number asked for.
+    String(limit),
+  ].join(':');
+
+  return {
+    ok: true,
+    plan: {
+      provider,
+      scope,
+      bbox,
+      country,
+      topic,
+      since,
+      limit,
+      limitRequested,
+      cacheKey,
+    },
+  };
+}
+
+/** How the impure half reaches the network. Injected so tests never do. */
+export interface LookupDeps {
+  fetchBody: (request: { url: string; headers: Record<string, string> }, timeoutMs: number) => Promise<unknown>;
+  credential: (provider: ProbeProvider) => string;
+  now?: number;
+}
+
+/**
+ * Execute a plan: serve from cache, or spend one call and store what came back.
+ *
+ * The budget is spent HERE and not in planLookup, even though planLookup
+ * refuses on it. The plan-time check is advisory and testable; this one is the
+ * atomic decrement at the moment of spending, so two concurrent lookups that
+ * both passed the advisory check cannot both spend the last call.
+ */
+export async function runLookup(plan: ProbePlan, deps: LookupDeps): Promise<ProbeOutcome> {
+  const now = deps.now ?? Date.now();
+  const { provider } = plan;
+
+  const warm = peekProbe(plan.cacheKey, now);
+
+  let fetched = false;
+  let entry;
+  try {
+    entry = await probeCached(
+      plan.cacheKey,
+      provider.ttlMs,
+      async () => {
+        fetched = true;
+        const gate = spendBudget(provider.id, provider.quota.perDay, now);
+        if (!gate.ok) {
+          throw Object.assign(new Error('quota exhausted while dispatching'), { probeRefusal: 'quota_exhausted' });
+        }
+        const body = await deps.fetchBody(
+          provider.request(plan, deps.credential(provider)),
+          provider.timeoutMs,
+        );
+        const { placed, unplaced } = placeRows(provider.parse(body), provider, anchorFor(plan));
+        // Recorded under the same key as the rows, so a cache hit reports the
+        // same honesty as the call that filled it rather than claiming none.
+        unplacedByKey.set(plan.cacheKey, unplaced);
+
+        // Narrow to the scope HERE, after placement, for two reasons. A source
+        // that cannot filter upstream — GDELT hands over a whole 15-minute
+        // window of the world — would otherwise answer a question about Krakow
+        // with everything that happened anywhere. And even a source that does
+        // filter upstream is entitled to return a row on the edge of the box.
+        // The cache key already carries the bbox, so what is stored is what
+        // this scope asked for.
+        if (!plan.bbox) return placed;
+
+        const inside = placed.filter(i => inBbox(i.lat, i.lng, plan.bbox!));
+        /* HOW MANY FELL OUTSIDE, recorded rather than discarded.
+           "No events in Krakow" and "1,842 events in this window, none of them
+           within your box" are different facts, and a caller shown only an
+           empty list will report the first when the second is true. It matters
+           most for GDELT, whose window is the whole world: a city-sized box
+           legitimately holds nothing most of the time. */
+        outsideByKey.set(plan.cacheKey, placed.length - inside.length);
+        return inside;
+      },
+      now,
+    );
+  } catch (e) {
+    return refusalFor(e, provider.id);
+  }
+
+  const unplaced = unplacedByKey.get(plan.cacheKey) ?? [];
+  const outsideScope = outsideByKey.get(plan.cacheKey) ?? 0;
+  const matched = entry.items.length;
+  const items = entry.items.slice(0, plan.limit);
+
+  const answer: ProbeAnswer = {
+    ok: true,
+    provider: provider.id,
+    scope: plan.scope,
+    topic: plan.topic,
+    since: plan.since,
+    items,
+    matched,
+    returned: items.length,
+    limit: plan.limit,
+    limitRequested: plan.limitRequested,
+    limitClamped: plan.limitRequested > PROBE_MAX_LIMIT,
+    fromCache: !fetched && warm !== undefined,
+    cacheAgeSeconds: fetched ? 0 : Math.round((now - entry.fetchedAt) / 1000),
+    unplaced,
+    outsideScope,
+    provenance: provenanceFor(provider),
+    budget: { spentToday: budgetSpent(provider.id, now), perDay: provider.quota.perDay },
+  };
+  return answer;
+}
+
+/**
+ * Unplaced counts, keyed alongside the cache.
+ *
+ * Kept beside the cache rather than inside ProbeCacheEntry so probe-cache.ts
+ * stays a cache of rows and nothing else. Same key, same lifetime in practice;
+ * a miss here degrades to "no unplaced rows reported", never to a wrong count.
+ */
+const unplacedByKey = new Map<string, { count: number; reason: string }[]>();
+
+/** Rows that placed fine but fell outside the asked-for scope. Same keying. */
+const outsideByKey = new Map<string, number>();
+
+function provenanceFor(provider: ProbeProvider) {
+  // Imported lazily through the registry so this module does not pull the whole
+  // catalogue into a type-only position.
+  const row = providerCatalogRow(provider);
+  return {
+    source: row.source,
+    licence: row.licence,
+    sourceUrl: row.sourceUrl,
+    quota: provider.quota.note,
+  };
+}
+
+/**
+ * Where a scoped provider's answer hangs on the map.
+ *
+ * Only meaningful for `scoped` sources; every other tier places its rows from
+ * what they carry and ignores this. A global scope yields null, and aggregate()
+ * then reports the rows unplaced rather than dropping them on [0,0].
+ */
+function anchorFor(plan: ProbePlan): Anchor | null {
+  // A country-scoped answer hangs at that country's marker point, which is
+  // honest at `scope` precision: the rows concern the country, and the marker
+  // says the country rather than pretending to a street.
+  if (plan.scope.kind === 'country') {
+    const point = countryPoint(plan.scope.country);
+    return point ? { ...point, label: plan.scope.country } : null;
+  }
+  if (!plan.bbox) return null;
+  const centre = bboxCentre(plan.bbox);
+  const label = plan.scope.kind === 'place' ? plan.scope.place : 'the area searched';
+  return { ...centre, label };
+}
+
+function refusalFor(e: unknown, providerId: string): ProbeRefused {
+  const tagged = (e as { probeRefusal?: string } | null)?.probeRefusal;
+  if (tagged === 'quota_exhausted') {
+    return refuse('quota_exhausted', `${providerId} ran out of calls while dispatching`);
+  }
+  const message = e instanceof Error ? e.message : String(e);
+  if (/abort|timeout/i.test(message)) {
+    return refuse('provider_timeout', `${providerId} did not answer in time: ${message}`);
+  }
+  return refuse('provider_unavailable', `${providerId} failed: ${message}`);
+}

@@ -331,6 +331,60 @@ html:has(.docs-root) body {
 .map-focus-active .maplibregl-canvas-container { filter: brightness(0.3); transition: filter 0.3s ease; }
 .map-focus-active .maplibregl-popup { z-index: 10 !important; }
 
+/* ── Generic layer popup (layer-popup.ts) ──
+   The hand-wired popups carry their panel styling as inline style strings built
+   in OsirisMap. The generic one cannot: its markup is written by a pure module
+   that must stay testable without a DOM, so the look lives here instead. */
+.gen-popup {
+  background: rgba(12, 14, 26, 0.95);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  border-radius: 10px;
+  padding: 14px 16px;
+  font-family: 'JetBrains Mono', monospace;
+  max-width: 320px;
+}
+.gen-popup-title {
+  display: block;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-primary, #e8e8ea);
+  margin-bottom: 6px;
+}
+a.gen-popup-title { color: var(--gold-primary, #f9a825); text-decoration: none; }
+a.gen-popup-title:hover { text-decoration: underline; }
+.gen-popup-meta {
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted, #8a8a95);
+  margin-bottom: 8px;
+}
+.gen-popup-row { display: flex; justify-content: space-between; gap: 12px; font-size: 10px; padding: 2px 0; }
+.gen-popup-key { color: var(--text-muted, #8a8a95); }
+.gen-popup-val { color: var(--text-primary, #e8e8ea); text-align: right; }
+/* A source that filters by area cannot pin each story, so one marker stands for
+   the area and the stories live here — each keeping its own click-through. */
+.gen-popup-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 240px; overflow-y: auto; }
+.gen-popup-item { display: flex; flex-direction: column; gap: 2px; padding: 6px 0; border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.07)); }
+.gen-popup-item > a { color: var(--gold-primary, #f9a825); text-decoration: none; font-size: 11px; line-height: 1.35; }
+.gen-popup-item > a:hover { text-decoration: underline; }
+.gen-popup-item-meta { font-size: 8px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted, #8a8a95); }
+.gen-popup-more { margin-top: 6px; font-size: 9px; color: var(--text-muted, #8a8a95); }
+
+/* The licence is carried verbatim from the catalogue row and is often long.
+   It is small and dimmed, but it is never truncated: a reader looking at a pin
+   is a consumer of that data and the terms travel with it. */
+.gen-popup-licence {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  font-size: 8px;
+  line-height: 1.5;
+  color: var(--text-muted, #8a8a95);
+  opacity: 0.75;
+}
+
 /* ── Layer Toggle Switch ── */
 .layer-toggle {
   position: relative; width: 28px; height: 14px; border-radius: 7px;

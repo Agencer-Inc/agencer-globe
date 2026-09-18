@@ -1,0 +1,301 @@
+import { describe, it, expect } from 'vitest';
+import {
+  planLookup, topicToken, bboxToken, sinceBucket,
+  PROBE_MAX_LIMIT, PROBE_DEFAULT_LIMIT, MAX_TOPIC_LENGTH,
+  type LookupContext, type ProbeInput,
+} from './lookup';
+import type { ProbeCapability, ProbeProvider } from './provider';
+import { PROBE_REFUSALS } from './types';
+import { explain, MAX_ERROR_BODY } from './fetch-body';
+
+const NOW = Date.parse('2026-09-17T12:00:00Z');
+
+const provider = (over: Partial<ProbeProvider> = {}): ProbeProvider => ({
+  id: 'fake_news',
+  catalogId: 'power_plants',
+  credentialEnv: 'FAKE_KEY',
+  host: 'fake.example',
+  capability: { bbox: true, country: true, query: true, needsTopic: false, since: true, maxPerCall: 100 },
+  geoTier: 'native',
+  precision: 'point',
+  quota: { perDay: 50, note: 'Free tier, as the vendor states it.' },
+  timeoutMs: 8_000,
+  ttlMs: 600_000,
+  request: () => ({ url: 'https://fake.example/', headers: {} }),
+  parse: () => [],
+  ...over,
+});
+
+const caps = (over: Partial<ProbeCapability>): Partial<ProbeProvider> => ({
+  capability: {
+    bbox: true, country: true, query: true, needsTopic: false, since: true, maxPerCall: 100,
+    ...over,
+  },
+});
+
+const ctx = (over: Partial<LookupContext> = {}): LookupContext => ({
+  userId: 'adrian',
+  now: NOW,
+  providers: [provider()],
+  budgetSpent: () => 0,
+  hasCredential: () => true,
+  ...over,
+});
+
+const plan = (input: ProbeInput = {}, over: Partial<LookupContext> = {}) =>
+  planLookup({ provider: 'fake_news', ...input }, ctx(over));
+
+/** The refusal name, or a readable failure when the call unexpectedly succeeded. */
+const refusalOf = (outcome: ReturnType<typeof planLookup>) =>
+  outcome.ok ? `(succeeded, expected a refusal)` : outcome.refusal;
+
+describe('normalisation, which is what makes the cache hit', () => {
+  /* "News Krakow" and "krakow news" are the same question. Sorting is what
+     makes word order stop mattering, which is the common case when a model
+     rephrases between turns. */
+  it('reads two spellings of one question as one topic', () => {
+    expect(topicToken('News Krakow')).toBe(topicToken('krakow news'));
+    expect(topicToken('  Krakow   NEWS  ')).toBe('krakow news');
+    expect(topicToken('news news krakow')).toBe('krakow news');
+  });
+
+  /* Unrounded, a box derived from a camera position differs on every pixel of
+     pan: every key unique, no hit ever, and a bill that scales with the mouse. */
+  it('rounds a bbox to about a kilometre so panning does not mint new keys', () => {
+    expect(bboxToken([1.80001, 48.50002, 3.0, 49.2])).toBe(bboxToken([1.8, 48.5, 3.0, 49.2]));
+    expect(bboxToken([1.8, 48.5, 3.0, 49.2])).toBe('1.80,48.50,3.00,49.20');
+  });
+
+  /* A model sending `now - 24h` every turn would otherwise mint a key every
+     second and never hit the cache once. */
+  it('floors an instant to the hour', () => {
+    expect(sinceBucket('2026-09-17T11:59:59Z', NOW)).toBe('2026-09-17T11:00:00.000Z');
+    expect(sinceBucket('2026-09-17T11:00:01Z', NOW)).toBe(sinceBucket('2026-09-17T11:59:59Z', NOW));
+  });
+
+  it('reads a future or unparseable instant as no instant at all', () => {
+    expect(sinceBucket('2026-09-18T00:00:00Z', NOW)).toBeNull();
+    expect(sinceBucket('not a date', NOW)).toBeNull();
+  });
+});
+
+describe('planLookup refusals', () => {
+  /* THE-GATE rule 3: every door names its user. */
+  it('refuses anonymous by name', () => {
+    expect(refusalOf(plan({}, { userId: null }))).toBe('anonymous');
+    expect(refusalOf(plan({}, { userId: '   ' }))).toBe('anonymous');
+  });
+
+  it('refuses a provider it does not have, and lists the ones it does', () => {
+    const out = planLookup({ provider: 'nope' }, ctx());
+    expect(refusalOf(out)).toBe('unknown_provider');
+    if (out.ok) return;
+    expect(out.detail).toContain('fake_news');
+  });
+
+  it('refuses a missing or non-string provider as malformed', () => {
+    for (const bad of [undefined, null, '', 42, {}]) {
+      expect(refusalOf(planLookup({ provider: bad }, ctx())), JSON.stringify(bad)).toBe('malformed');
+    }
+  });
+
+  /* Copied verbatim from the query door's rule: two scopes cannot both be the
+     answer. A door that silently preferred one would answer a question nobody
+     asked. */
+  it('refuses place and bbox together', () => {
+    expect(refusalOf(plan({ place: 'paris', bbox: [1, 2, 3, 4] }))).toBe('malformed');
+  });
+
+  it('refuses a bbox that is not four sane numbers, naming what is wrong', () => {
+    const out = plan({ bbox: [1, 2, 3] });
+    expect(refusalOf(out)).toBe('malformed');
+    if (out.ok) return;
+    expect(out.detail).toContain('four');
+  });
+
+  /* The place table is five hand-typed boxes. Anything else refuses by name and
+     points at the resolve door — never fuzzy, never nearest. */
+  it('refuses a place the server does not know, and says how to fix it', () => {
+    const out = plan({ place: 'krakow' });
+    expect(refusalOf(out)).toBe('place_unknown');
+    if (out.ok) return;
+    expect(out.detail).toContain('/api/earth/resolve');
+  });
+
+  it('refuses a scope a provider cannot express', () => {
+    const globalOnly = provider(caps({ bbox: false, country: false }));
+    expect(refusalOf(plan({ place: 'paris' }, { providers: [globalOnly] })))
+      .toBe('capability_unsupported');
+  });
+
+  it('refuses free text to a provider that does not take it', () => {
+    const noQuery = provider(caps({ query: false, needsTopic: false }));
+    expect(refusalOf(plan({ topic: 'flooding' }, { providers: [noQuery] })))
+      .toBe('capability_unsupported');
+  });
+
+  it('refuses a from-date to a provider that does not window', () => {
+    const noSince = provider(caps({ since: false }));
+    expect(refusalOf(plan({ since: '2026-09-17T00:00:00Z' }, { providers: [noSince] })))
+      .toBe('capability_unsupported');
+  });
+
+  /* The flag that stops a model spending a call on "give me everything". */
+  it('refuses a topicless call to a provider that requires one', () => {
+    const needsTopic = provider(caps({ needsTopic: true, query: true }));
+    const out = plan({}, { providers: [needsTopic] });
+    expect(refusalOf(out)).toBe('topic_required');
+    if (out.ok) return;
+    expect(out.detail).toContain('everything');
+  });
+
+  it('refuses a topic longer than the cap, saying both numbers', () => {
+    const out = plan({ topic: 'x'.repeat(MAX_TOPIC_LENGTH + 1) });
+    expect(refusalOf(out)).toBe('malformed');
+    if (out.ok) return;
+    expect(out.detail).toContain(String(MAX_TOPIC_LENGTH));
+  });
+
+  it('refuses a limit that is not a positive whole number', () => {
+    for (const bad of [0, -1, 2.5, 'ten', {}]) {
+      expect(refusalOf(plan({ limit: bad })), JSON.stringify(bad)).toBe('malformed');
+    }
+  });
+
+  it('refuses a missing credential, naming the env var to set', () => {
+    const out = plan({}, { hasCredential: () => false });
+    expect(refusalOf(out)).toBe('no_credential');
+    if (out.ok) return;
+    expect(out.detail).toContain('FAKE_KEY');
+  });
+
+  it('refuses once the ceiling is reached, quoting the vendor', () => {
+    const out = plan({}, { budgetSpent: () => 50 });
+    expect(refusalOf(out)).toBe('quota_exhausted');
+    if (out.ok) return;
+    expect(out.detail).toContain('50');
+    expect(out.detail).toContain('Free tier, as the vendor states it.');
+  });
+
+  /* PIN PROBE-ORDER: quota is checked BEFORE credentials. A caller who has run
+     out of calls must be told that — not told their key is missing, which is a
+     thing they would go and try to fix. */
+  it('PIN PROBE-ORDER: reports quota before a missing credential', () => {
+    expect(refusalOf(plan({}, { budgetSpent: () => 50, hasCredential: () => false })))
+      .toBe('quota_exhausted');
+  });
+
+  /* PIN PROBE-COST: nothing in the pure half may touch the network, and the
+     spend gates must both be reachable without one. */
+  it('PIN PROBE-COST: refuses on quota without ever consulting the credential', () => {
+    let asked = false;
+    plan({}, { budgetSpent: () => 50, hasCredential: () => { asked = true; return true; } });
+    expect(asked).toBe(false);
+  });
+});
+
+describe('planLookup plans', () => {
+  it('defaults to a global scope with no topic and the default limit', () => {
+    const out = plan();
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.plan.scope).toEqual({ kind: 'global' });
+    expect(out.plan.topic).toBeNull();
+    expect(out.plan.limit).toBe(PROBE_DEFAULT_LIMIT);
+  });
+
+  it('resolves a known place to its box and its normalised key', () => {
+    const out = plan({ place: 'Paris' });
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.plan.scope).toEqual({ kind: 'place', place: 'paris' });
+    expect(out.plan.bbox).toEqual([1.8, 48.5, 3.0, 49.2]);
+  });
+
+  it('clamps the limit and says it clamped, rather than refusing', () => {
+    const out = plan({ limit: 500 });
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.plan.limit).toBe(PROBE_MAX_LIMIT);
+    expect(out.plan.limitRequested).toBe(500);
+  });
+
+  it('is pure: the same input twice gives byte-identical output', () => {
+    const a = plan({ place: 'paris', topic: 'Flooding News', since: '2026-09-17T09:30:00Z' });
+    const b = plan({ place: 'paris', topic: 'news flooding', since: '2026-09-17T09:05:00Z' });
+    expect(a.ok && b.ok).toBe(true);
+    if (!a.ok || !b.ok) return;
+    // Different spellings and different minutes inside one hour: one key.
+    expect(a.plan.cacheKey).toBe(b.plan.cacheKey);
+  });
+
+  it('gives different questions different keys', () => {
+    const keys = [
+      plan({ place: 'paris', topic: 'floods' }),
+      plan({ place: 'tokyo', topic: 'floods' }),
+      plan({ place: 'paris', topic: 'fires' }),
+      plan({ place: 'paris' }),
+      plan({ bbox: [1.8, 48.5, 3.0, 49.2], topic: 'floods' }),
+    ].map(o => (o.ok ? o.plan.cacheKey : 'refused'));
+
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it('names the provider in the key, so two vendors never share an answer', () => {
+    const other = provider({ id: 'other_news', host: 'other.example' });
+    const a = plan({ topic: 'floods' });
+    const b = planLookup({ provider: 'other_news', topic: 'floods' }, ctx({ providers: [other] }));
+    expect(a.ok && b.ok).toBe(true);
+    if (!a.ok || !b.ok) return;
+    expect(a.plan.cacheKey).not.toBe(b.plan.cacheKey);
+  });
+});
+
+describe('the refusal vocabulary', () => {
+  /* Disjoint from the query door's on purpose, and that disjointness is one of
+     the four reasons lookup is a separate door. A value nobody can reach is a
+     value that silently does not exist. */
+  it('lists every refusal the type allows, with no extras', () => {
+    expect(new Set(PROBE_REFUSALS).size).toBe(PROBE_REFUSALS.length);
+    expect(PROBE_REFUSALS).toContain('quota_exhausted');
+    expect(PROBE_REFUSALS).toContain('no_credential');
+    expect(PROBE_REFUSALS).toContain('topic_required');
+  });
+});
+
+describe('the shared fetch carries the upstream own words', () => {
+  /* PIN PROBE-EXPLAIN: this threw `HTTP 502` and discarded the body, which is
+     how a GDELT timeout reached a model as "gdelt failed: HTTP 502" — a bare
+     status code where the route had written an actual sentence saying what
+     went wrong. Every refusal here is by name and in words; dropping the one
+     explanation the upstream bothered to send is the opposite of that. */
+  it('PIN PROBE-EXPLAIN: reads the reason out of our own refusal envelope', () => {
+    expect(explain(JSON.stringify({ ok: false, refusal: 'x', detail: 'GDELT timed out after 12000ms' })))
+      .toBe('GDELT timed out after 12000ms');
+  });
+
+  it('reads the usual field names a vendor might use', () => {
+    expect(explain('{"error":"quota exceeded"}')).toBe('quota exceeded');
+    expect(explain('{"message":"bad key"}')).toBe('bad key');
+    expect(explain('{"msg":"nope"}')).toBe('nope');
+  });
+
+  it('falls back to the raw text when the body is not JSON', () => {
+    expect(explain('Bad Gateway')).toBe('Bad Gateway');
+  });
+
+  /* A body we cannot read is simply no extra detail, never a second failure on
+     top of the first. */
+  it('says nothing rather than throwing on an empty or unreadable body', () => {
+    expect(explain('')).toBe('');
+    expect(explain('   ')).toBe('');
+    expect(() => explain('{broken')).not.toThrow();
+  });
+
+  /* Enough for a sentence, short enough that an HTML error page does not end up
+     in a model's context. */
+  it('caps how much of a failing body it carries', () => {
+    expect(explain('x'.repeat(5000)).length).toBe(MAX_ERROR_BODY);
+  });
+});
+

@@ -36,7 +36,8 @@
  * @see layer-paint.ts for the generic drawing path a row can opt into.
  */
 
-import { isGenericLayer, type PaintSpec } from './layer-paint';
+import { isGenericLayer, paintIds, type PaintSpec } from './layer-paint';
+import { popupSpecProblems } from './layer-popup';
 
 /**
  * Every layer the app has, with the default it boots with.
@@ -102,6 +103,7 @@ export const DEFAULT_ACTIVE_LAYERS = {
   gdelt_events: false,
   cf_outages: false,
   cf_attacks: false,
+  news_probe: false,
 };
 
 /** Every layer id the door accepts. Drift here fails the build, not a review. */
@@ -171,6 +173,19 @@ export interface OsirisRow extends CatalogRow {
    * OsirisMap still hand-writes its paint, and PAINT_EXEMPT below must say why.
    */
   paint?: PaintSpec;
+  /**
+   * The on-demand provider behind this layer, when it has one.
+   *
+   * Presence makes the row PARAMETERISED: it is not fetched when the layer is
+   * switched on, only when it has been given a place to ask about, and its
+   * appRoute is called with those parameters on the query string. An
+   * unparameterised generic row is untouched by any of this and still fetches
+   * exactly once, as it always did.
+   *
+   * A parameterised row toggled on with no parameters draws nothing and costs
+   * nothing, which is what makes it safe to leave switched on.
+   */
+  probe?: { provider: string };
 }
 
 /**
@@ -203,7 +218,18 @@ export const PAINT_EXEMPT: Readonly<Record<string, string>> = {
   terrain_elevation: 'Hand-wired: a raster DEM source, not a point layer at all.',
   malware: 'Hand-wired: drawn as arcs between two points rather than as points.',
   cyber_attacks: 'Hand-wired: drawn as animated arcs between two points rather than as points.',
-  gdelt_events: 'Hand-wired: shares the incident source and its severity colouring.',
+  /* CORRECTED, and the correction is not what it first looked like.
+     This said "shares the incident source and its severity colouring", which
+     describes global_incidents, not this row: gdelt_events has its own route
+     (api/gdelt-events), its own map source, and its own click popup
+     (OsirisMap.tsx:1149).
+     The honest reason is weaker than a limitation. Its paint is a `match` on
+     `quad` and a size interpolation on `articles` (OsirisMap.tsx:515-524), and
+     the generic path expresses BOTH — PaintColor's field/match/fallback and
+     sizeBy respectively. So nothing stops this migrating; it simply has not
+     been done. Recorded as an unmigrated row rather than dressed up as
+     something the generic path cannot draw. */
+  gdelt_events: 'Not yet migrated: its match-on-quad colouring and size-by-articles are both expressible generically, so this exemption is a task outstanding rather than a limitation.',
   cf_outages: 'Hand-wired: country polygons shaded by outage severity, not points.',
   cf_attacks: 'Hand-wired: country polygons shaded by attack volume, not points.',
 };
@@ -217,6 +243,23 @@ export const PAINT_EXEMPT: Readonly<Record<string, string>> = {
 /** The rows the generic path fetches and draws. */
 export function genericLayers(rows: readonly OsirisRow[] = OSIRIS_LAYERS) {
   return rows.filter(isGenericLayer);
+}
+
+/** The rows the generic path draws AND opens a popup for. */
+export function popupLayers(rows: readonly OsirisRow[] = OSIRIS_LAYERS) {
+  return genericLayers(rows).filter(row => row.paint.popup !== undefined);
+}
+
+/**
+ * The circle layer ids a click handler should listen on.
+ *
+ * Derived from the catalogue rather than typed out, so a row that gains a popup
+ * gains its click handler with it. OsirisMap registers against this list once
+ * and never per row: maplibre takes an array of ids, and a listener added
+ * inside the generic paint effect would be re-added on every data refresh.
+ */
+export function popupLayerIds(rows: readonly OsirisRow[] = OSIRIS_LAYERS): string[] {
+  return popupLayers(rows).map(row => paintIds(row.id).circle);
 }
 
 export function genericPaintProblems(rows: readonly OsirisRow[] = OSIRIS_LAYERS): string[] {
@@ -236,6 +279,9 @@ export function genericPaintProblems(rows: readonly OsirisRow[] = OSIRIS_LAYERS)
     if (!rows.some(row => row.id === id)) {
       problems.push(`PAINT_EXEMPT names ${id}, which is not a catalogue row`);
     }
+  }
+  for (const row of genericLayers(rows)) {
+    if (row.paint.popup) problems.push(...popupSpecProblems(row.paint.popup, row.id));
   }
   return problems;
 }
@@ -521,6 +567,23 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
       label: { field: 'name', minZoom: 7 },
       strokeColor: '#000000',
       opacity: 0.85,
+      /**
+       * THE FIRST POPUP ON THE GENERIC PATH, and deliberately one without a
+       * link: WRI publishes a row per plant, not a page per plant, so there is
+       * nothing to click through TO. Declaring `urlField` against a field that
+       * does not exist would render an empty anchor and teach the next row's
+       * author that a dead link is what a popup looks like.
+       */
+      popup: {
+        titleField: 'name',
+        fields: [
+          ['Fuel', 'fuel'],
+          ['Capacity', 'capacityMw'],
+          ['Country', 'country'],
+          ['Operator', 'owner'],
+          ['Commissioned', 'commissioningYear'],
+        ],
+      },
     },
     words: 'Electricity generating stations worldwide, with their fuel type and capacity.',
     source: 'The World Resources Institute Global Power Plant Database, read as the published CSV. This is the fallback the 313-22 row already named. The Global Energy Monitor integrated power tracker remains the preferred upstream, but it publishes spreadsheet releases rather than a fetchable feed.',
@@ -618,6 +681,66 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
     source: 'The GDELT 2.0 fifteen-minute events export, free and without auth (api/gdelt-events/route.ts:7). This is the layer actually backed by GDELT, unlike global_incidents.',
     cadence: 'Read once when the layer opens, capped at 600 events. GDELT itself publishes every 15 minutes.',
     licence: LICENCE_NOT_READ, sourceUrl: 'https://www.gdeltproject.org/',
+  },
+  {
+    /**
+     * THE FIRST PARAMETERISED LAYER. It is not fetched when it is switched on;
+     * it is fetched when it is given somewhere to ask about, and it is refetched
+     * when that changes. Switched on with no place it draws nothing, costs
+     * nothing, and says so in the panel.
+     *
+     * WHY IT CARRIES NO LICENCE OF ITS OWN. Every other row names one upstream
+     * and quotes its terms. This one is a window onto whichever provider the
+     * asker names, and those have different terms from each other — so stating
+     * a single licence here would be stating it wrongly for every provider but
+     * one. The answer carries its provider's licence verbatim instead
+     * (probe/lookup.ts provenanceFor), and the popup prints that, so the terms
+     * still reach the reader; they just arrive per answer rather than per row.
+     */
+    id: 'news_probe', kind: 'osiris', doorKey: 'news_probe', status: 'live',
+    appRoute: '/api/probe/layer',
+    probe: { provider: 'gdelt' },
+    paint: {
+      dataKey: 'news_probe',
+      rowsKey: 'items',
+      // Coloured by how much the position can be believed, so the map itself
+      // shows the difference rather than burying it in a property. A point is a
+      // place; a country centroid is an argument; an area marker is a summary.
+      color: {
+        field: 'geoPrecision',
+        match: {
+          point: '#00E5FF',
+          locality: '#4DD0E1',
+          region: '#FFB300',
+          country: '#FF8A65',
+          scope: '#B39DDB',
+        },
+        fallback: '#9E9E9E',
+      },
+      radius: [[1, 3], [5, 5], [10, 8]],
+      opacity: 0.85,
+      strokeColor: '#000000',
+      label: { field: 'label', minZoom: 6 },
+      popup: {
+        titleField: 'label',
+        urlField: 'url',
+        sourceField: 'publisher',
+        timeField: 'at',
+        // Present only on an aggregate marker from a scoped provider; a normal
+        // row has no `stories` property and the list simply does not render.
+        listField: 'stories',
+        fields: [
+          ['Precision', 'geoPrecision'],
+          ['Source', 'provider'],
+          ['Country', 'country'],
+        ],
+      },
+    },
+    words: 'News and world events for a place you name, fetched when you ask rather than polled.',
+    source: 'Varies by provider: this layer is a window onto whichever on-demand source the asker names, and each answer carries that source and its licence verbatim.',
+    cadence: 'Nothing is polled. One fetch when the layer is given a place, and another when that place or topic changes.',
+    licence: 'Varies by provider and is carried on each answer rather than stated here, because this row has more than one upstream and they do not share terms.',
+    sourceUrl: 'https://www.gdeltproject.org/',
   },
   {
     id: 'cf_outages', kind: 'osiris', doorKey: 'cf_outages', status: 'live',

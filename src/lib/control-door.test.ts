@@ -887,3 +887,132 @@ describe('set_basemap — the other half of the view strip', () => {
     if (old.outcome === 'refuse' && !old.ack.ok) expect(old.ack.refused).toBe('bad_protocol');
   });
 });
+
+describe('set_layer_params', () => {
+  /** A context that has one parameterised layer and one ordinary one. */
+  const pctx = (over: Partial<DoorContext> = {}) => ctx({
+    knownLayerIds: ['flights', 'news_probe'],
+    parameterisedLayerIds: ['news_probe'],
+    ...over,
+  });
+
+  const send = (over: Record<string, unknown> = {}, over2: Partial<DoorContext> = {}) =>
+    planVerb(msg({ verb: 'set_layer_params', layer: 'news_probe', ...over }), true, pctx(over2));
+
+  it('sets a place on a parameterised layer and acks what changed', () => {
+    const d = send({ params: { place: 'paris' } });
+    if (d.outcome !== 'apply') throw new Error(`expected apply, got ${d.outcome}`);
+    expect(d.command).toEqual({
+      verb: 'set_layer_params',
+      layer: 'news_probe',
+      params: { place: 'paris', bbox: null, country: null, topic: null, since: null },
+    });
+    expect(d.ack).toMatchObject({ ok: true, changed: { layer: 'news_probe' } });
+  });
+
+  it('accepts a bbox instead of a place', () => {
+    const d = send({ params: { bbox: [19.7, 49.9, 20.2, 50.2], topic: 'flood' } });
+    if (d.outcome !== 'apply') throw new Error(`expected apply, got ${d.outcome}`);
+    expect(d.command).toMatchObject({ params: { bbox: [19.7, 49.9, 20.2, 50.2], topic: 'flood' } });
+  });
+
+  /* Refused by its own name rather than accepted and ignored. Accepting it
+     would ack `ok` for a frame that changed nothing. */
+  it('refuses a layer that takes no parameters, by name', () => {
+    const d = send({ layer: 'flights', params: { place: 'paris' } });
+    expect(d.outcome).toBe('refuse');
+    expect(d.ack).toMatchObject({ ok: false, refused: 'layer_not_parameterised' });
+  });
+
+  it('refuses a layer this app does not have', () => {
+    const d = send({ layer: 'nope', params: { place: 'paris' } });
+    expect(d.ack).toMatchObject({ ok: false, refused: 'unknown_layer' });
+  });
+
+  /* A deployment that wired no parameterised layer must refuse rather than
+     accept and silently do nothing. */
+  it('refuses everything when no layer is parameterised', () => {
+    const d = send({ params: { place: 'paris' } }, { parameterisedLayerIds: [] });
+    expect(d.ack).toMatchObject({ ok: false, refused: 'layer_not_parameterised' });
+  });
+
+  it('refuses params that are not an object', () => {
+    for (const params of [null, 'paris', 42, ['paris']]) {
+      expect(send({ params }).ack, JSON.stringify(params)).toMatchObject({
+        ok: false, refused: 'invalid_params',
+      });
+    }
+  });
+
+  /* A parameterised layer with no scope asks nothing, so a call that names
+     neither is a no-op dressed as a command. */
+  it('refuses a scope of neither place nor bbox', () => {
+    expect(send({ params: {} }).ack).toMatchObject({ ok: false, refused: 'invalid_params' });
+    expect(send({ params: { topic: 'floods' } }).ack).toMatchObject({ ok: false, refused: 'invalid_params' });
+  });
+
+  /* Validated by the SAME function fit_bounds uses, so a box this door accepts
+     for framing and one it accepts for asking cannot diverge. */
+  it('refuses a bad bbox with the same words fit_bounds uses', () => {
+    const d = send({ params: { bbox: [1, 2, 3] } });
+    expect(d.ack).toMatchObject({ ok: false, refused: 'invalid_params' });
+    expect((d.ack as { detail: string }).detail).toContain('four');
+  });
+
+  it('refuses text that is not a string, or is absurdly long', () => {
+    expect(send({ params: { place: 42 } }).ack).toMatchObject({ refused: 'invalid_params' });
+    expect(send({ params: { place: 'paris', topic: 'x'.repeat(5000) } }).ack)
+      .toMatchObject({ refused: 'invalid_params' });
+  });
+
+  it('refuses a layer name that is not a non-empty string', () => {
+    for (const layer of [undefined, null, '', 42, {}]) {
+      expect(send({ layer, params: { place: 'paris' } }).ack, JSON.stringify(layer))
+        .toMatchObject({ ok: false, refused: 'malformed' });
+    }
+  });
+
+  it('reads an empty string parameter as absent rather than as a value', () => {
+    const d = send({ params: { place: 'paris', topic: '', since: '' } });
+    if (d.outcome !== 'apply') throw new Error(`expected apply, got ${d.outcome}`);
+    expect(d.command).toMatchObject({ params: { topic: null, since: null } });
+  });
+
+  /* PIN DOOR-VERBSET: the type union, the runtime VERBS list and the Command
+     union have to grow together. A verb in the type but not the list is
+     unreachable; one in the list but not the union is an unhandled case. */
+  it('PIN DOOR-VERBSET: the verb is reachable, so the unions grew together', () => {
+    expect(planVerb(msg({ verb: 'set_layer_params' }), true, pctx()).ack)
+      .not.toMatchObject({ refused: 'unknown_verb' });
+  });
+});
+
+describe('set_layer_params: country scope', () => {
+  const pctx = () => ctx({
+    knownLayerIds: ['flights', 'news_probe'],
+    parameterisedLayerIds: ['news_probe'],
+  });
+  const send = (params: unknown) =>
+    planVerb(msg({ verb: 'set_layer_params', layer: 'news_probe', params }), true, pctx());
+
+  /* Several upstreams filter only by country and cannot take a box at all, so
+     the verb has to be able to express one. */
+  it('accepts a country and upper-cases it', () => {
+    const d = send({ country: 'pl' });
+    if (d.outcome !== 'apply') throw new Error(`expected apply, got ${d.outcome}`);
+    expect(d.command).toMatchObject({ params: { country: 'PL', place: null, bbox: null } });
+  });
+
+  it('refuses anything that is not a two-letter code', () => {
+    for (const country of ['POL', 'p', '12', 'poland']) {
+      expect(send({ country }).ack, String(country)).toMatchObject({
+        ok: false, refused: 'invalid_params',
+      });
+    }
+  });
+
+  it('counts a country as a scope, so it is no longer scopeless', () => {
+    expect(send({ country: 'PL' }).outcome).toBe('apply');
+    expect(send({ topic: 'floods' }).ack).toMatchObject({ refused: 'invalid_params' });
+  });
+});

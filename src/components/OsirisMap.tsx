@@ -15,10 +15,11 @@ import LiveNewsPreviews, { type PreviewFeed } from '@/components/LiveNewsPreview
 import { attachTerrain, type TerrainStatus } from '@/lib/map-terrain';
 
 import { applyMapProjection } from '@/lib/map-projection';
-import { genericLayers } from '@/lib/layers-catalog';
+import { genericLayers, popupLayers, popupLayerIds } from '@/lib/layers-catalog';
 import {
   paintIds, paintLayerIds, circlePaint, labelLayout, labelPaint, rowsToFeatureCollection,
 } from '@/lib/layer-paint';
+import { popupHtml } from '@/lib/layer-popup';
 
 /** The catalogue fields the satellite layer and its popup actually read. */
 interface SatelliteRow {
@@ -2501,6 +2502,60 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       setVis(paintLayerIds(row.id, spec), on);
     }
   }, [mapReady, data, activeLayers, setVis]);
+
+  /* ── GENERIC POPUP ──
+     Registered ONCE, in its own effect keyed on mapReady alone. It deliberately
+     does not live in the paint effect above: that one re-runs on every data
+     refresh and every layer toggle, so a listener added there would be added
+     again on each pass and the popup would open two, then four, then eight
+     times on one click.
+
+     maplibre takes an array of layer ids, and the array is derived from the
+     catalogue, so a row that gains a popup gains its handler with it and
+     nothing here is edited again. Registering against a layer that does not
+     exist yet is fine — maplibre matches by id at dispatch time, and the paint
+     effect above may not have created it when this runs. */
+  useEffect(() => {
+    if (!mapReady || !mapRef.current) return;
+    const map = mapRef.current;
+
+    const ids = popupLayerIds();
+    if (ids.length === 0) return;
+
+    // Circle layer id -> the catalogue row that owns it, so the handler can
+    // read the spec and the provenance without either being typed twice.
+    const byCircleId = new Map(popupLayers().map(row => [paintIds(row.id).circle, row]));
+
+    const onClick = (e: maplibregl.MapLayerMouseEvent) => {
+      const feature = e.features?.[0];
+      if (!feature) return;
+      const row = byCircleId.get(feature.layer.id);
+      if (!row?.paint.popup) return;
+
+      popupRef.current?.remove();
+      popupRef.current = new maplibregl.Popup({ closeButton: true, maxWidth: '360px', offset: 14 })
+        .setLngLat((feature.geometry as GeoJSON.Point).coordinates as [number, number])
+        .setHTML(popupHtml(
+          (feature.properties ?? {}) as Record<string, unknown>,
+          row.paint.popup,
+          { source: row.source, licence: row.licence },
+        ))
+        .addTo(map);
+    };
+
+    const onEnter = () => { map.getCanvas().style.cursor = 'pointer'; };
+    const onLeave = () => { map.getCanvas().style.cursor = ''; };
+
+    map.on('click', ids, onClick);
+    map.on('mouseenter', ids, onEnter);
+    map.on('mouseleave', ids, onLeave);
+
+    return () => {
+      map.off('click', ids, onClick);
+      map.off('mouseenter', ids, onEnter);
+      map.off('mouseleave', ids, onLeave);
+    };
+  }, [mapReady]);
 
   // ── DRAWN POLYGONS ──
   useEffect(() => {

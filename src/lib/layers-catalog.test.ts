@@ -5,8 +5,11 @@ import {
   OSIRIS_LAYERS,
   PAINT_EXEMPT,
   catalogRowProblems,
+  genericLayers,
   genericPaintProblems,
   osirisLayer,
+  popupLayerIds,
+  popupLayers,
   type CatalogRow,
   type OsirisRow,
 } from './layers-catalog';
@@ -205,6 +208,38 @@ describe('every live layer is either drawn generically or says why not', () => {
     for (const [id, reason] of Object.entries(PAINT_EXEMPT)) {
       expect(reason.trim().length, `${id} has an empty reason`).toBeGreaterThan(20);
     }
+  });
+});
+
+describe('popups on the generic path', () => {
+  it('reports a popup spec that names no title field', () => {
+    const broken = {
+      ...osirisLayer('power_plants')!,
+      paint: { ...osirisLayer('power_plants')!.paint!, popup: { titleField: '' } },
+    } as OsirisRow;
+    expect(genericPaintProblems([broken]).join(' ')).toContain('titleField');
+  });
+
+  it('accepts the real catalogue, popups included', () => {
+    expect(genericPaintProblems()).toEqual([]);
+  });
+
+  /* Derived from the catalogue rather than typed out, so a row that gains a
+     popup gains its click handler with it and OsirisMap is never edited. */
+  it('derives the click-handler ids from the rows that declare a popup', () => {
+    expect(popupLayerIds()).toEqual(popupLayers().map(row => `gen-${row.id}-circle`));
+    for (const row of popupLayers()) {
+      expect(popupLayerIds()).toContain(`gen-${row.id}-circle`);
+    }
+  });
+
+  it('counts a popup row as a generic row, both ways', () => {
+    const generic = new Set(genericLayers().map(row => row.id));
+    for (const row of popupLayers()) expect(generic.has(row.id)).toBe(true);
+  });
+
+  it('gives power_plants a popup, so the first generic layer is not a dead end', () => {
+    expect(osirisLayer('power_plants')?.paint?.popup?.titleField).toBe('name');
   });
 });
 

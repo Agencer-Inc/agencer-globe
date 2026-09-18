@@ -26,6 +26,8 @@
  * valid maplibre specs, so the whole thing is testable without a GPU.
  */
 
+import type { PopupSpec } from './layer-popup';
+
 /** A colour, or a colour chosen by the value of a field. */
 export type PaintColor =
   | string
@@ -64,6 +66,16 @@ export interface PaintSpec {
   opacity?: number;
   strokeColor?: string;
   label?: { field: string; minZoom: number };
+  /**
+   * What clicking a feature shows, when it shows anything.
+   *
+   * Absent means the layer's pins are deliberately dead ends — a drawing with
+   * nothing behind each point worth reading. Present means OsirisMap opens a
+   * popup built by layer-popup.ts. A row whose rows carry an article link and
+   * which declares no popup is a row whose pins go nowhere, and
+   * genericPaintProblems says so rather than leaving it to be noticed.
+   */
+  popup?: PopupSpec;
 }
 
 /**

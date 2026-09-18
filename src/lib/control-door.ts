@@ -129,7 +129,8 @@ export type ControlVerb =
   | 'set_chrome'
   | 'open_camera'
   | 'draw_shape'
-  | 'clear_shapes';
+  | 'clear_shapes'
+  | 'set_layer_params';
 
 /**
  * The most vertices one shape may carry.
@@ -141,6 +142,15 @@ export type ControlVerb =
  * vertices (geo.ts:129); this is generous against that by design.
  */
 export const MAX_SHAPE_POINTS = 512;
+
+/**
+ * The longest place or topic this door will carry.
+ *
+ * A topic is a few words. Anything approaching this is either a mistake or an
+ * attempt to push a payload through a field that is meant to name a subject,
+ * and the layer's own door caps it again on the way out.
+ */
+export const MAX_PARAM_TEXT = 200;
 
 export type RefusalReason =
   | 'origin_not_allowed'
@@ -156,6 +166,8 @@ export type RefusalReason =
   | 'unknown_camera'
   | 'camera_catalogue_not_ready'
   | 'invalid_geometry'
+  | 'layer_not_parameterised'
+  | 'invalid_params'
   | 'queue_overflow';
 
 export type Ack =
@@ -210,13 +222,40 @@ export type Command =
    * tripwires alike — because there is only one path.
    */
   | { verb: 'draw_shape'; kind: DrawMode; coords: number[][]; name: string | null }
-  | { verb: 'clear_shapes' };
+  | { verb: 'clear_shapes' }
+  /**
+   * Set what a PARAMETERISED layer is asked about. Carries no data of its own.
+   *
+   * WHY THIS AND NOT A push_features VERB. A verb that handed the globe rows to
+   * draw would let the sender paint coordinates this server never verified,
+   * with provenance supplied by the message rather than read from the
+   * catalogue — the map would be rendering an assertion as though it were data,
+   * and a reader could not tell the two apart. This verb sets a layer's INPUTS,
+   * exactly as set_layers sets its on/off, and the globe then fetches through
+   * its own door and takes its licence from its own catalogue row. Control
+   * performed; query still knows.
+   *
+   * It also means the pane and the sender see identical rows, because there is
+   * one fetch path rather than two that can disagree.
+   */
+  | {
+      verb: 'set_layer_params';
+      layer: string;
+      params: { place: string | null; bbox: Bbox | null; country: string | null; topic: string | null; since: string | null };
+    };
 
 /** The live state planVerb needs to decide. Read at call time, never closed over. */
 export interface DoorContext {
   /** Every layer id the app actually has. Supplied by the caller so this module
    *  never freezes a catalogue that the app is free to grow (Law 26). */
   knownLayerIds: readonly string[];
+  /**
+   * The subset of those that accept parameters. Supplied the same way and for
+   * the same reason. Absent reads as none, so a deployment that has not wired
+   * any parameterised layer refuses set_layer_params by name rather than
+   * accepting it and silently doing nothing.
+   */
+  parameterisedLayerIds?: readonly string[];
   /** Which server-side capabilities this deployment proved it has. */
   capabilities: Readonly<Record<string, boolean>>;
   /** Camera ids currently loaded. `null` means the catalogue has not arrived —
@@ -317,7 +356,7 @@ function refusal(
 
 const VERBS: readonly string[] = [
   'set_layers', 'fly_to', 'fit_bounds', 'set_projection', 'set_basemap',
-  'set_chrome', 'open_camera', 'draw_shape', 'clear_shapes',
+  'set_chrome', 'open_camera', 'draw_shape', 'clear_shapes', 'set_layer_params',
 ];
 
 const DRAW_MODES: readonly DrawMode[] = ['polygon', 'rectangle', 'circle', 'line'];
@@ -756,6 +795,118 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
         outcome: 'apply',
         command: { verb: name },
         ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { cleared: 'all' } },
+      };
+    }
+
+    case 'set_layer_params': {
+      const { layer, params } = message as { layer?: unknown; params?: unknown };
+
+      if (typeof layer !== 'string' || layer.trim() === '') {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'malformed', 'layer must be a non-empty string'),
+          deliverAck: true,
+        };
+      }
+      if (!ctx.knownLayerIds.includes(layer)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'unknown_layer', `this app has no layer called ${layer}`),
+          deliverAck: true,
+        };
+      }
+      /* A layer that takes no parameters is refused BY ITS OWN NAME rather than
+         accepted and ignored. Accepting it would ack `ok` for a frame that
+         changed nothing, which is the quiet success set_layers had to be fixed
+         for. */
+      if (!(ctx.parameterisedLayerIds ?? []).includes(layer)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'layer_not_parameterised', `${layer} does not take parameters`),
+          deliverAck: true,
+        };
+      }
+      if (params === null || typeof params !== 'object' || Array.isArray(params)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_params', 'params must be an object'),
+          deliverAck: true,
+        };
+      }
+
+      const raw = params as Record<string, unknown>;
+      const text = (key: string): string | null | 'bad' => {
+        const value = raw[key];
+        if (value === undefined || value === null || value === '') return null;
+        if (typeof value !== 'string') return 'bad';
+        if (value.length > MAX_PARAM_TEXT) return 'bad';
+        return value;
+      };
+
+      const place = text('place');
+      const topic = text('topic');
+      const since = text('since');
+      const countryRaw = text('country');
+      for (const [key, value] of [['place', place], ['topic', topic], ['since', since], ['country', countryRaw]] as const) {
+        if (value === 'bad') {
+          return {
+            outcome: 'refuse',
+            ack: refusal(id, name, 'invalid_params', `${key} must be a string of at most ${MAX_PARAM_TEXT} characters`),
+            deliverAck: true,
+          };
+        }
+      }
+
+      /* The box is validated by the SAME function fit_bounds uses, so a box
+         this door accepts for framing and a box it accepts for asking can
+         never diverge. */
+      let bbox: Bbox | null = null;
+      if (raw.bbox !== undefined && raw.bbox !== null) {
+        const problems = bboxProblems(raw.bbox);
+        if (problems.length) {
+          return {
+            outcome: 'refuse',
+            ack: refusal(id, name, 'invalid_params', problems.join('; ')),
+            deliverAck: true,
+          };
+        }
+        bbox = raw.bbox as Bbox;
+      }
+
+      /* An ISO 3166-1 alpha-2 code, for the upstreams that filter by country
+         rather than by area. Validated here so a two-letter typo is refused by
+         name instead of becoming a request nobody can explain. */
+      let country: string | null = null;
+      if (countryRaw !== null && countryRaw !== 'bad') {
+        if (!/^[A-Za-z]{2}$/.test(countryRaw)) {
+          return {
+            outcome: 'refuse',
+            ack: refusal(id, name, 'invalid_params', `country must be an ISO 3166-1 alpha-2 code, got ${JSON.stringify(countryRaw)}`),
+            deliverAck: true,
+          };
+        }
+        country = countryRaw.toUpperCase();
+      }
+
+      if (place === null && bbox === null && country === null) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_params', 'name a place, a bbox or a country; a parameterised layer with no scope asks nothing'),
+          deliverAck: true,
+        };
+      }
+
+      const resolved = {
+        place: place as string | null,
+        bbox,
+        country,
+        topic: topic as string | null,
+        since: since as string | null,
+      };
+      return {
+        outcome: 'apply',
+        command: { verb: name, layer, params: resolved },
+        ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { layer, params: resolved } },
       };
     }
   }

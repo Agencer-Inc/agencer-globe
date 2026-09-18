@@ -9,11 +9,85 @@ import {
 } from 'lucide-react';
 import StyleStudio from './StyleStudio';
 import { TERRAIN_MIN_ZOOM, type TerrainStatus } from '@/lib/map-terrain';
+import { EMPTY_PARAMS, type LayerParams } from '@/lib/probe/params';
+
+/**
+ * The place box under a parameterised layer.
+ *
+ * COMMITTED ON SUBMIT, NEVER ON KEYSTROKE. Every commit is a question, and for
+ * a metered provider a question is a paid call — typing "Paris" one letter at a
+ * time would be five of them. So the field holds a local draft and only writes
+ * up when the user presses Enter or the button, which is also why it is a form.
+ */
+function ProbeScopeBox({
+  layerKey,
+  params,
+  setLayerParams,
+}: {
+  layerKey: string;
+  params?: LayerParams;
+  setLayerParams: React.Dispatch<React.SetStateAction<Record<string, LayerParams>>>;
+}) {
+  const committed = params ?? EMPTY_PARAMS;
+  const [place, setPlace] = useState(committed.place ?? '');
+  const [topic, setTopic] = useState(committed.topic ?? '');
+
+  const commit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setLayerParams(prev => ({
+      ...prev,
+      [layerKey]: {
+        ...EMPTY_PARAMS,
+        place: place.trim() || null,
+        topic: topic.trim() || null,
+      },
+    }));
+  };
+
+  const dirty = (place.trim() || null) !== committed.place
+    || (topic.trim() || null) !== committed.topic;
+
+  return (
+    <form onSubmit={commit} className="pl-[22px] pr-1 pb-2 flex flex-col gap-1">
+      <input
+        value={place}
+        onChange={e => setPlace(e.target.value)}
+        placeholder="place — e.g. paris"
+        aria-label="Place to ask about"
+        className="w-full bg-white/[0.04] border border-white/10 rounded px-2 py-1 text-[10px] font-mono text-white/80 placeholder:text-white/25 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/30"
+      />
+      <input
+        value={topic}
+        onChange={e => setTopic(e.target.value)}
+        placeholder="topic (optional)"
+        aria-label="Topic to ask about"
+        className="w-full bg-white/[0.04] border border-white/10 rounded px-2 py-1 text-[10px] font-mono text-white/80 placeholder:text-white/25 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/30"
+      />
+      <button
+        type="submit"
+        disabled={!dirty || place.trim() === ''}
+        className="self-start px-2 py-0.5 rounded text-[9px] font-mono uppercase tracking-wider border border-white/10 text-white/60 hover:text-white hover:bg-white/10 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-white/60 transition-colors"
+      >
+        {committed.place ? 'Ask again' : 'Ask'}
+      </button>
+      {/* The five hand-typed boxes are the whole geography this server has, and
+          a miss refuses by name rather than guessing a nearest match. Saying so
+          here beats letting someone discover it as an empty layer. */}
+      <span className="text-[8px] font-mono text-white/25 leading-snug">
+        Known places: paris, tokyo, japan, ankara, istanbul. Anything else is refused rather than guessed.
+      </span>
+    </form>
+  );
+}
 
 interface LayerPanelProps {
   data: any;
   activeLayers: any;
   setActiveLayers: React.Dispatch<React.SetStateAction<any>>;
+  /** What each parameterised layer has been asked about. Kept apart from
+   *  activeLayers, which is the control door's vocabulary and stays booleans. */
+  layerParams?: Record<string, LayerParams>;
+  setLayerParams?: React.Dispatch<React.SetStateAction<Record<string, LayerParams>>>;
   isMobile?: boolean;
   theme?: 'core' | 'ghost';
   setTheme?: (theme: 'core' | 'ghost') => void;
@@ -38,6 +112,9 @@ interface LayerDef {
   /** Key of the layer this one modifies. Renders indented beneath it, and reads
    *  as inert while that parent is off — it has nothing to act on. */
   parent?: string;
+  /** Parameterised: renders a place box beneath the toggle. The layer fetches
+   *  nothing until that box is filled in, so switching it on costs nothing. */
+  probe?: boolean;
 }
 
 interface LayerGroupDef {
@@ -116,6 +193,10 @@ const LAYER_GROUPS: LayerGroupDef[] = [
       { key: 'infrastructure', label: 'Nuclear Facilities', dataKey: 'infrastructure' },
       { key: 'global_incidents', label: 'Global Incidents', dataKey: 'gdelt' },
       { key: 'gdelt_events', label: 'GDELT Events', dataKey: 'gdelt_events' },
+      {
+        key: 'news_probe', label: 'Ask About A Place', dataKey: 'news_probe', probe: true,
+        description: 'Fetched when you name a place, not polled.',
+      },
     ],
   },
   {
@@ -197,7 +278,7 @@ function SubLayerStem() {
   );
 }
 
-function LayerPanel({ data, activeLayers, setActiveLayers, isMobile, theme = 'core', setTheme, capabilities = {}, terrainStatus = 'idle', onTerrainRetry, onTerrainFocus, on3DModeSelected }: LayerPanelProps) {
+function LayerPanel({ data, activeLayers, setActiveLayers, layerParams, setLayerParams, isMobile, theme = 'core', setTheme, capabilities = {}, terrainStatus = 'idle', onTerrainRetry, onTerrainFocus, on3DModeSelected }: LayerPanelProps) {
   const [hoveredGroup, setHoveredGroup] = useState<string | null>(null);
   /**
    * A pinned group stays open when the pointer leaves. Hover-only flyouts are
@@ -466,8 +547,8 @@ function LayerPanel({ data, activeLayers, setActiveLayers, isMobile, theme = 'co
                         const dormant = !!layer.parent && !activeLayers[layer.parent];
 
                         return (
+                          <div key={layer.key} className="flex flex-col">
                           <button
-                            key={layer.key}
                             onClick={() => toggle(layer.key)}
                             aria-pressed={!!isLayerActive}
                             aria-label={layer.label}
@@ -486,6 +567,16 @@ function LayerPanel({ data, activeLayers, setActiveLayers, isMobile, theme = 'co
                               </span>
                             )}
                           </button>
+                          {/* Outside the button, not inside it: a text field
+                              nested in a button cannot be typed into. */}
+                          {layer.probe && isLayerActive && setLayerParams && (
+                            <ProbeScopeBox
+                              layerKey={layer.key}
+                              params={layerParams?.[layer.key]}
+                              setLayerParams={setLayerParams}
+                            />
+                          )}
+                          </div>
                         );
                       })}
                       {group.label === 'DISPLAY' && terrainDetails}
