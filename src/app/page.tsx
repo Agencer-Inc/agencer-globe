@@ -1124,17 +1124,25 @@ export default function Dashboard() {
           layers: activeLayers,
           counts,
           asked,
-          /* Not sent: the camera. This component pushes fly-to but never reads
-             the map back, so there is no honest number to report and an invented
-             one would be worse than the absence. */
-          camera: null,
+          /* Where the camera actually is, read back off the map rather than
+             inferred from the last fly_to that was SENT. Those are different
+             numbers the moment somebody drags: a verb says where the camera was
+             asked to go, and this says where it ended up. OsirisMap reports its
+             centre on moveend (onMapCenter) and its zoom with it
+             (onViewStateChange), so both are settled values.
+
+             Null until the map has settled once, which is honest: before that
+             there is no position to report, and a default would be a claim. */
+          camera: mapCenter
+            ? { lat: mapCenter.lat, lng: mapCenter.lng, zoom: mapView.zoom }
+            : null,
         }),
         keepalive: true,
       }).catch(() => { /* reporting is a courtesy; drawing is the job */ });
     }, 400);
 
     return () => clearTimeout(report);
-  }, [activeLayers, layerParams, probeSources, dataVersion]);
+  }, [activeLayers, layerParams, probeSources, dataVersion, mapCenter, mapView]);
 
   // ── LAYER-AWARE POLLING — only poll data for active layers ──
   useEffect(() => {
