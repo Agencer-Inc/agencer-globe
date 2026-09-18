@@ -681,31 +681,31 @@ describe('set_layers only — the anti-overload scope', () => {
     });
   });
 
-  /* THE FAULT THIS RULE WAS CUT FOR, measured on the rig: every brain command
-     swept the day/night shading off with the data, and no command ever turned
-     it back, so the operator's setting looked broken rather than overridden. */
-  it('leaves the view layers alone, even when clearing everything', () => {
-    const got = planVerb(msg({ verb: 'set_layers', only: [] }), true, ctx());
-    if (got.outcome !== 'apply' || got.command.verb !== 'set_layers') throw new Error('expected a set');
-    for (const view of ['day_night', 'terrain_3d', 'terrain_elevation']) {
-      expect(got.command.off, view).not.toContain(view);
-    }
-  });
-
-  /* Exempt from the SWEEP, never from control. A caller that names one still
-     gets it, in both directions. */
-  it('still turns a view layer on when only names it', () => {
-    const got = planVerb(msg({ verb: 'set_layers', only: ['day_night'] }), true, ctx());
-    if (got.outcome !== 'apply' || got.command.verb !== 'set_layers') throw new Error('expected a set');
-    expect(got.command.on).toEqual(['day_night']);
-  });
-
-  it('and off when on/off names it', () => {
-    const got = planVerb(msg({ verb: 'set_layers', off: ['day_night'] }), true, ctx());
-    if (got.outcome !== 'apply' || got.command.verb !== 'set_layers') throw new Error('expected a set');
-    expect(got.command.off).toEqual(['day_night']);
-  });
-
+  /* THE FAULT THIS RULE WAS CUT FOR, measured on the rig: every brain command
+     swept the day/night shading off with the data, and no command ever turned
+     it back, so the operator's setting looked broken rather than overridden. */
+  it('leaves the view layers alone, even when clearing everything', () => {
+    const got = planVerb(msg({ verb: 'set_layers', only: [] }), true, ctx());
+    if (got.outcome !== 'apply' || got.command.verb !== 'set_layers') throw new Error('expected a set');
+    for (const view of ['day_night', 'terrain_3d', 'terrain_elevation']) {
+      expect(got.command.off, view).not.toContain(view);
+    }
+  });
+
+  /* Exempt from the SWEEP, never from control. A caller that names one still
+     gets it, in both directions. */
+  it('still turns a view layer on when only names it', () => {
+    const got = planVerb(msg({ verb: 'set_layers', only: ['day_night'] }), true, ctx());
+    if (got.outcome !== 'apply' || got.command.verb !== 'set_layers') throw new Error('expected a set');
+    expect(got.command.on).toEqual(['day_night']);
+  });
+
+  it('and off when on/off names it', () => {
+    const got = planVerb(msg({ verb: 'set_layers', off: ['day_night'] }), true, ctx());
+    if (got.outcome !== 'apply' || got.command.verb !== 'set_layers') throw new Error('expected a set');
+    expect(got.command.off).toEqual(['day_night']);
+  });
+
   it('leaves plain on/off exactly as they were', () => {
     const got = planVerb(msg({ verb: 'set_layers', on: ['flights'], off: ['cctv'] }), true, ctx());
     expect(got.outcome).toBe('apply');
