@@ -300,3 +300,82 @@ describe('popupHtml list, for a source that filters by area', () => {
     expect(popupSpecProblems(spec({ listField: '' }), 'news').join(' ')).toContain('listField');
   });
 });
+
+/* ── WHAT THE OPERATOR ACTUALLY SAW, AND WHY IT READ AS A DEAD FEATURE ──
+   Two rendering faults, screenshotted from the running app, each of which made
+   a working source look like a broken one. Both are here because neither was
+   visible as a fault: the popup opened, it was laid out correctly, and what it
+   contained was catalogue prose and nothing else. */
+describe('the popup faults that looked like missing news', () => {
+  const newsProvenance: PopupProvenance = {
+    // The real news_probe row. Written to be read in a catalogue.
+    source: 'Varies by provider: this layer is a window onto whichever on-demand source the asker names, and each answer carries that source and its licence verbatim.',
+    licence: 'Varies by provider and is carried on each answer rather than stated here, because this row has more than one upstream and they do not share terms.',
+  };
+
+  const newsSpec = spec({
+    titleField: 'label',
+    sourceField: 'publisher',
+    sourceFallbackField: 'provider',
+    listField: 'stories',
+  });
+
+  /* GDELT's events export carries a source URL and no masthead, so `publisher`
+     is null on every row and the byline fell through to the sentence above.
+     Every pin wore a 200-character essay where a name belongs. */
+  it('does not print the catalogue essay as a byline', () => {
+    const html = popupHtml(
+      { label: 'Athens, AttikiR, Greece', publisher: null, provider: 'gdelt', geoPrecision: 'point' },
+      newsSpec, newsProvenance, NOW,
+    );
+
+    expect(html).toContain('gdelt');
+    expect(html, 'the catalogue prose was rendered as the byline')
+      .not.toContain('window onto whichever on-demand source');
+  });
+
+  it('still prefers a real publisher when the row has one', () => {
+    const html = popupHtml(
+      { label: 'A story', publisher: 'Reuters', provider: 'worldnews' },
+      newsSpec, newsProvenance, NOW,
+    );
+    expect(html).toContain('Reuters');
+  });
+
+  /* maplibre serialises feature properties across its worker boundary, so the
+     aggregate marker's `stories` ARRIVES AS A JSON STRING. Array.isArray said
+     no, the list rendered as nothing, and "25 stories · tokyo" opened with an
+     empty body — which reads as a source that returned nothing rather than a
+     list that was never parsed. */
+  it('renders the stories when they arrive JSON-encoded, as maplibre sends them', () => {
+    const stories = [
+      { title: 'First story', url: 'https://example.com/1', publisher: 'Reuters', at: null },
+      { title: 'Second story', url: 'https://example.com/2', publisher: 'AP', at: null },
+    ];
+    const html = popupHtml(
+      { label: '2 stories · tokyo', publisher: null, provider: 'worldnews', stories: JSON.stringify(stories) },
+      newsSpec, newsProvenance, NOW,
+    );
+
+    expect(html, 'the list was dropped because it was a string').toContain('First story');
+    expect(html).toContain('Second story');
+    expect(html).toContain('https://example.com/2');
+  });
+
+  it('renders them just the same when they arrive as a real array', () => {
+    const html = popupHtml(
+      { label: '1 story · tokyo', stories: [{ title: 'Only story', url: 'https://example.com/1', publisher: null, at: null }] },
+      newsSpec, newsProvenance, NOW,
+    );
+    expect(html).toContain('Only story');
+  });
+
+  /* A property that merely shares the name is not a list, and guessing at one
+     would be worse than showing nothing. */
+  it('shows no list when the value is not a list at all', () => {
+    for (const bad of ['not json', '{"a":1}', '', 42, null]) {
+      const html = popupHtml({ label: 'x', stories: bad }, newsSpec, newsProvenance, NOW);
+      expect(html, JSON.stringify(bad)).not.toContain('gen-popup-item');
+    }
+  });
+});

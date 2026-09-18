@@ -726,6 +726,9 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
         titleField: 'label',
         urlField: 'url',
         sourceField: 'publisher',
+        // GDELT's export names no publisher, so without this every one of its
+        // pins wore this row's `source` sentence as its byline.
+        sourceFallbackField: 'provider',
         timeField: 'at',
         // Present only on an aggregate marker from a scoped provider; a normal
         // row has no `stories` property and the list simply does not render.

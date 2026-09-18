@@ -270,6 +270,17 @@ function aggregate(
     url: null,
     publisher: null,
     at: newest,
+    /* LIFTED TO THE TOP LEVEL, for the same reason url/publisher/at are.
+       layer-paint sets a feature's properties to the ITEM, not to item.props,
+       so a popup asking for `stories` was reading a key one level above the one
+       it lives in and finding nothing. The marker rendered as a title, a
+       licence, and no stories at all — "25 stories · tokyo" with an empty body,
+       which reads as a broken source rather than a rendering fault.
+
+       The list is the whole point of a scoped answer: the pin is per AREA and
+       the link is per STORY, so losing it loses every click-through this
+       provider can offer. */
+    stories,
   };
 
   return { placed: [item], unplaced: [] };

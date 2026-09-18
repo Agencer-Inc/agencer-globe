@@ -142,6 +142,16 @@ export interface ProbeItem extends EarthItem {
   url: string | null;
   publisher: string | null;
   at: string | null;
+  /**
+   * The stories behind an AGGREGATE marker, present only on one.
+   *
+   * Top level rather than only inside `props` because layer-paint sets a map
+   * feature's properties to the ITEM: a popup asking for `stories` reads this
+   * level, and while the list lived one level down it found nothing and the
+   * marker rendered with an empty body. The pin is per area and the link is per
+   * story, so this list is every click-through a scoped provider can offer.
+   */
+  stories?: { title: string; url: string | null; publisher: string | null; at: string | null }[];
 }
 
 /**

@@ -72,6 +72,17 @@ export interface PopupSpec {
    * on it is ignored.
    */
   listField?: string;
+  /**
+   * A second property to try for the byline before falling back to the
+   * catalogue's `source`.
+   *
+   * That last resort is catalogue prose — for the news layer, a 200-character
+   * sentence explaining that the source varies by provider — and a row whose
+   * upstream names no publisher reaches it every time. GDELT is the worked
+   * example: its events export carries a source URL and no masthead, so every
+   * pin wore the essay. Naming `provider` here puts "gdelt" there instead.
+   */
+  sourceFallbackField?: string;
 }
 
 export const MAX_POPUP_FIELDS = 6;
@@ -228,8 +239,36 @@ export function formatWhen(value: unknown, now: number): string | null {
  * readable text rather than vanishing. These come from a news API, so this is
  * the highest-volume path for hostile content in the whole popup.
  */
-function listHtml(value: unknown, now: number): string {
-  if (!Array.isArray(value) || value.length === 0) return '';
+/**
+ * A feature property that is a LIST arrives here as a STRING.
+ *
+ * maplibre serialises a GeoJSON feature's properties across its worker
+ * boundary, and anything that is not a scalar comes back JSON-encoded. So the
+ * aggregate marker's `stories` — an array when the door built it — is a string
+ * by the time a click reads it, `Array.isArray` said no, and the list rendered
+ * as nothing. The popup showed a title, a licence and no stories, which is
+ * exactly what "25 stories · tokyo" with nothing under it looked like.
+ *
+ * OsirisMap already does this by hand for the older layers (`JSON.parse(p.ports
+ * || '[]')` and its neighbours); the generic path needs it too rather than
+ * expecting every catalogue row to remember.
+ */
+function asList(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== 'string' || value.trim() === '') return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    // Not JSON: a property that merely shares the name is not a list, and
+    // guessing at it would be worse than showing nothing.
+    return [];
+  }
+}
+
+function listHtml(raw: unknown, now: number): string {
+  const value = asList(raw);
+  if (value.length === 0) return '';
 
   const rows = value.slice(0, MAX_POPUP_LIST).map(entry => {
     if (!entry || typeof entry !== 'object') return '';
@@ -297,10 +336,23 @@ export function popupHtml(
       : `<div class="gen-popup-title">${title}</div>`,
   );
 
-  const publisher = spec.sourceField ? props[spec.sourceField] : undefined;
-  const byline = typeof publisher === 'string' && publisher.trim() !== ''
-    ? publisher
-    : provenance.source;
+  /* WHO PUBLISHED THIS ROW, and a fallback that is still a NAME.
+     The last resort is the catalogue's `source`, which is written to be read in
+     a catalogue — for the news layer it is a 200-character sentence beginning
+     "Varies by provider: this layer is a window onto whichever on-demand source
+     the asker names…". Rendered as a byline it filled the popup and buried the
+     story, and GDELT reaches it every time because its export names no
+     publisher at all: the events feed carries a source URL and no masthead.
+
+     So a row may name a shorter fallback of its own — the provider id, for the
+     probe layer — before the prose is reached. */
+  const named = (field: string | undefined): string | null => {
+    const v = field ? props[field] : undefined;
+    return typeof v === 'string' && v.trim() !== '' ? v.trim() : null;
+  };
+  const byline = named(spec.sourceField)
+    ?? named(spec.sourceFallbackField)
+    ?? provenance.source;
   const when = spec.timeField ? formatWhen(props[spec.timeField], now) : null;
 
   parts.push(
