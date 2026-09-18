@@ -16,7 +16,16 @@ import { get as httpsGet } from 'https';
  * ═══════════════════════════════════════════════════════════════
  */
 
-const LASTUPDATE_URL = 'http://data.gdeltproject.org/gdeltv2/lastupdate.txt';
+/**
+ * HTTPS directly, not the http:// URL GDELT prints for itself.
+ *
+ * The host 301s every plain-HTTP request to this exact address, so asking over
+ * http spent one whole connect-and-redirect before the real request started —
+ * and, until the budget below was made to travel, handed the second hop a fresh
+ * full timeout. Measured on a cold start that was the difference between
+ * answering and timing out.
+ */
+const LASTUPDATE_URL = 'https://data.gdeltproject.org/gdeltv2/lastupdate.txt';
 
 /**
  * GDELT's file host now serves a valid certificate and 301s every plain-HTTP
@@ -31,15 +40,28 @@ const LASTUPDATE_URL = 'http://data.gdeltproject.org/gdeltv2/lastupdate.txt';
  * pin the request to IPv4 instead of depending on Happy Eyeballs behaviour we
  * do not control.
  */
-function httpGetBufferIPv4(url: string, timeoutMs: number): Promise<Buffer> {
+function httpGetBufferIPv4(url: string, timeoutMs: number, deadline?: number): Promise<Buffer> {
+  /* THE BUDGET IS FOR THE WHOLE JOURNEY, NOT FOR EACH HOP.
+     Every redirect used to be handed the full timeout again, so a two-hop
+     fetch could legitimately take twice what the caller allowed and a caller
+     asking for 12s could wait 24. The deadline is fixed on the first call and
+     carried down; each hop gets only what is left of it. */
+  const until = deadline ?? Date.now() + timeoutMs;
+
   return new Promise((resolve, reject) => {
+    const remaining = until - Date.now();
+    if (remaining <= 0) {
+      reject(new Error(`${url} timed out after ${timeoutMs}ms (budget spent following redirects)`));
+      return;
+    }
+
     const request = url.startsWith('https:') ? httpsGet : httpGet;
-    const req = request(url, { family: 4, timeout: timeoutMs }, res => {
+    const req = request(url, { family: 4, timeout: remaining }, res => {
       const status = res.statusCode ?? 0;
 
       if (status >= 300 && status < 400 && res.headers.location) {
         res.resume();
-        resolve(httpGetBufferIPv4(new URL(res.headers.location, url).toString(), timeoutMs));
+        resolve(httpGetBufferIPv4(new URL(res.headers.location, url).toString(), timeoutMs, until));
         return;
       }
       if (status !== 200) {
@@ -57,6 +79,19 @@ function httpGetBufferIPv4(url: string, timeoutMs: number): Promise<Buffer> {
     req.on('timeout', () => req.destroy(new Error(`${url} timed out after ${timeoutMs}ms`)));
     req.on('error', reject);
   });
+}
+
+/**
+ * Was this a deadline, or a refusal?
+ *
+ * Exported because the route that serves these events has to answer 504 rather
+ * than 502 for a timeout, and the probe adapter downstream reads the status to
+ * decide whether it is looking at a slow network or a broken provider. Both
+ * used to look identical from outside.
+ */
+export function isTimeoutError(e: unknown): boolean {
+  const m = e instanceof Error ? e.message : String(e);
+  return /timed out|timeout|ETIMEDOUT|ECONNRESET|ESOCKETTIMEDOUT|abort/i.test(m);
 }
 
 /** Column offsets in the 61-field GDELT 2.0 Events export. */

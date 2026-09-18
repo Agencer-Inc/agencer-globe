@@ -1,12 +1,14 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import {
-  planLookup, topicToken, bboxToken, sinceBucket,
+  planLookup, runLookup, topicToken, bboxToken, sinceBucket,
   PROBE_MAX_LIMIT, PROBE_DEFAULT_LIMIT, MAX_TOPIC_LENGTH,
-  type LookupContext, type ProbeInput,
+  type LookupContext, type LookupDeps, type ProbeInput,
 } from './lookup';
 import type { ProbeCapability, ProbeProvider } from './provider';
 import { PROBE_REFUSALS } from './types';
 import { explain, MAX_ERROR_BODY } from './fetch-body';
+import { budgetSpent, resetBudget } from './budget';
+import { clearProbeCache } from './probe-cache';
 
 const NOW = Date.parse('2026-09-17T12:00:00Z');
 
@@ -299,3 +301,86 @@ describe('the shared fetch carries the upstream own words', () => {
   });
 });
 
+
+/* ── WHAT A FAILED CALL COSTS ──
+   runLookup reserves a unit of the day's ledger before it dials, because two
+   concurrent lookups that both passed the advisory check must not both spend
+   the last one. The reservation is released when the dial itself fails: an
+   upstream that timed out never served a request, so the vendor did not count
+   it. Without the release, an upstream having a bad afternoon emptied the day's
+   allowance without ever returning a row — which is how a keyless provider on a
+   12-second timeout locked the operator out of the only source they had. */
+describe('the ledger against an upstream that will not answer', () => {
+  beforeEach(() => {
+    resetBudget();
+    clearProbeCache();
+  });
+
+  const run = (fetchBody: LookupDeps['fetchBody'], at = NOW) => {
+    const outcome = planLookup(
+      { provider: 'fake_news', bbox: [19.8, 49.9, 20.2, 50.2] },
+      ctx({ now: at }),
+    );
+    if (!outcome.ok) throw new Error(`planning refused: ${outcome.refusal}`);
+    return runLookup(outcome.plan, { fetchBody, credential: () => 'k', now: at });
+  };
+
+  const boom = (message: string) => () => Promise.reject(new Error(message));
+
+  it('costs nothing when the upstream times out', async () => {
+    const out = await run(boom('fake.example timed out after 8000ms'));
+
+    expect(out.ok).toBe(false);
+    expect(budgetSpent('fake_news', NOW), 'a timeout consumed a call').toBe(0);
+  });
+
+  it('classifies a timeout as provider_timeout, not provider_unavailable', async () => {
+    const out = await run(boom('fake.example timed out after 8000ms'));
+    expect(out.ok ? '(succeeded)' : out.refusal).toBe('provider_timeout');
+  });
+
+  /* The word is the whole signal, and an inner route that rewrites the message
+     into a generic sentence takes it away — which is exactly what
+     /api/gdelt-events used to do to every GDELT deadline. */
+  it('cannot tell a timeout apart once the message is laundered', async () => {
+    const out = await run(boom('HTTP 502: Failed to fetch GDELT events'));
+    expect(out.ok ? '(succeeded)' : out.refusal).toBe('provider_unavailable');
+  });
+
+  it('still charges for a call the vendor actually served', async () => {
+    const out = await run(() => Promise.resolve({ rows: [] }));
+
+    expect(out.ok).toBe(true);
+    expect(budgetSpent('fake_news', NOW)).toBe(1);
+  });
+
+  /* A body we could not read still cost the vendor a call: they served it. Only
+     a fetch that never landed is refunded, so the refund cannot become a way of
+     retrying a parse failure for free. */
+  it('charges for a served call whose body would not parse', async () => {
+    const outcome = planLookup(
+      { provider: 'fake_news', bbox: [19.8, 49.9, 20.2, 50.2] },
+      ctx({ now: NOW, providers: [provider({ parse: () => { throw new Error('unreadable body'); } })] }),
+    );
+    if (!outcome.ok) throw new Error(`planning refused: ${outcome.refusal}`);
+
+    const out = await runLookup(outcome.plan, {
+      fetchBody: () => Promise.resolve({ nonsense: true }),
+      credential: () => 'k',
+      now: NOW,
+    });
+
+    expect(out.ok).toBe(false);
+    expect(budgetSpent('fake_news', NOW), 'a served call was refunded').toBe(1);
+  });
+
+  it('lets a provider be retried all day while it is down', async () => {
+    for (let i = 0; i < 60; i++) {
+      clearProbeCache();
+      const out = await run(boom('fake.example timed out after 8000ms'));
+      expect(out.ok, `attempt ${i + 1} should have reached the upstream`).toBe(false);
+      expect(out.ok ? '' : out.refusal).toBe('provider_timeout');
+    }
+    expect(budgetSpent('fake_news', NOW)).toBe(0);
+  });
+});

@@ -36,8 +36,14 @@ import { toCandidates, type GeoHit } from '@/lib/earth/geocode';
  * measuring doors, so arming the earth server arms all three or none.
  */
 
-/** Long enough for geosearch's own two 8s upstream calls plus its merge. Past
- *  that the caller is better told than left waiting. */
+/** Long enough for geosearch's own upstream pair — Photon at 12s leading,
+ *  Nominatim at 7s supplementing — plus its merge. Past that the caller is
+ *  better told than left waiting.
+ *
+ *  Note geosearch now answers 504 when NEITHER index replied, which the catch
+ *  below turns into `upstream_unavailable`. That path used to arrive here as a
+ *  200 carrying an empty list, and this door dutifully reported it as "no place
+ *  matched" — a slow network described as an empty world. */
 export const RESOLVE_TIMEOUT_MS = 20_000;
 
 function disabled() {

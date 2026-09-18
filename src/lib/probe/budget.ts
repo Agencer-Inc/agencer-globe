@@ -74,6 +74,31 @@ export function spendBudget(
   return { ok: true, spentToday: next };
 }
 
+/**
+ * Give back a unit that bought nothing.
+ *
+ * spendBudget runs BEFORE the call, and it has to: two concurrent lookups that
+ * both passed the advisory check must not both spend the last one. But that
+ * reserves against an outcome nobody has seen yet, and an upstream that times
+ * out has not served a request — the vendor will not have counted it, so
+ * neither should we. Left unrefunded, an upstream having a bad afternoon
+ * emptied the day's allowance without ever answering, and the operator was
+ * locked out of a provider that had done no work for them at all.
+ *
+ * Floors at zero, so a double refund cannot mint calls. It is a reservation
+ * released, never a credit granted.
+ */
+export function refundBudget(providerId: string, now: number = Date.now()): number {
+  rollIfNeeded(now);
+  const spent = ledger.spent.get(providerId) ?? 0;
+  // The day rolled while the call was in flight: that unit belongs to a ledger
+  // that no longer exists, and taking it off today's would be a free call.
+  if (spent <= 0) return 0;
+  const next = spent - 1;
+  ledger.spent.set(providerId, next);
+  return next;
+}
+
 /** Test seam. Never called by the app: a reset in production is a free day. */
 export function resetBudget(): void {
   ledger.day = '';

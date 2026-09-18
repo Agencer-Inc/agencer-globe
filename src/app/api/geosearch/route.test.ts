@@ -1,5 +1,10 @@
-import { describe, it, expect } from 'vitest';
-import { classifyKind, normalizePhoton, normalizeNominatim, mergeResults, type GeoResult } from './route';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { classifyKind, normalizePhoton, normalizeNominatim, mergeResults, GET, type GeoResult } from './route';
+
+/** The two upstreams, stubbed. Hoisted because vi.mock is lifted above the
+ *  imports and the factory below closes over this. */
+const httpJsonMock = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/httpJson', () => ({ httpJson: httpJsonMock, OSIRIS_UA: 'test' }));
 
 /**
  * Both upstreams report a real bounding box for administrative features, and
@@ -181,5 +186,156 @@ describe('mergeResults', () => {
   it('respects the result limit', () => {
     const many = Array.from({ length: 12 }, (_, i) => hit(`P${i}`, i, i));
     expect(mergeResults(many, [], 8)).toHaveLength(8);
+  });
+});
+
+/**
+ * ── AND THE DISTINCTION THE DOOR ITSELF EXISTS TO KEEP ──
+ *
+ * THE FAULT THIS WAS CUT FOR, measured on the rig: Photon and Nominatim each ran
+ * under an 8-second bound inside a Promise.all, and `optional()` turned either
+ * one failing into an empty array. Both slow — the ordinary condition of two
+ * free community services — produced `[]` with HTTP 200.
+ *
+ * Downstream that is indistinguishable from "there is no such place", so the
+ * earth door reported no candidates and the brain told the operator "Nothing on
+ * earth matched New York." A false statement about the world, produced by a
+ * network timeout. globe_control resolved that same name at 6964 ms while
+ * globe_lookup failed at 8015 ms: not two behaviours, one coin-flip on latency.
+ *
+ * So an empty list is now only ever allowed to mean "asked, and there is none".
+ */
+
+/** Distinct per test: the answer cache is a process singleton and deliberately
+ *  survives between them, the way it survives an HMR reload in dev. */
+let uniqueN = 0;
+const uniqueQuery = (label: string) => `${label}-${++uniqueN}`;
+
+const call = async (q: string) => {
+  const res = await GET(new Request(`http://localhost:3000/api/geosearch?q=${encodeURIComponent(q)}`));
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+};
+
+const photonHit = {
+  features: [{
+    geometry: { coordinates: [19.94, 50.06] },
+    properties: { name: 'Krakow', country: 'Poland', osm_key: 'place', osm_value: 'city' },
+  }],
+};
+const nominatimHit = [{
+  display_name: 'Krakow, Poland', name: 'Krakow',
+  lat: '50.06', lon: '19.94', class: 'place', type: 'city', importance: 0.7,
+}];
+
+/** Photon leads the Promise.all, so the URL identifies which one is answering. */
+const answerWith = (photon: unknown, nominatim: unknown) => {
+  httpJsonMock.mockImplementation((url: string) => {
+    const v = url.includes('photon') ? photon : nominatim;
+    return v instanceof Error ? Promise.reject(v) : Promise.resolve(v);
+  });
+};
+
+beforeEach(() => {
+  httpJsonMock.mockReset();
+});
+
+describe('a timeout is not an empty world', () => {
+  it('answers 504 when NEITHER index replied', async () => {
+    answerWith(new Error('Upstream timed out'), new Error('Upstream timed out'));
+
+    const { status, body } = await call(uniqueQuery('New York City'));
+
+    expect(status, 'a timeout was reported as a successful empty answer').toBe(504);
+    expect(body.error).toBe('geocoder_unavailable');
+    expect(body.results).toEqual([]);
+  });
+
+  /* The detail names both failures, because "the geocoder is down" and
+     "Nominatim is rate-limiting us again" are different mornings. */
+  it('names what each upstream did', async () => {
+    answerWith(new Error('Upstream timed out'), new Error('HTTP 429'));
+
+    const { body } = await call(uniqueQuery('somewhere'));
+
+    expect(String(body.detail)).toContain('photon');
+    expect(String(body.detail)).toContain('timed out');
+    expect(String(body.detail)).toContain('nominatim');
+    expect(String(body.detail)).toContain('429');
+  });
+
+  it('still answers when only the supplement fell over', async () => {
+    answerWith(photonHit, new Error('Upstream timed out'));
+
+    const { status, body } = await call(uniqueQuery('Krakow'));
+
+    expect(status).toBe(200);
+    expect((body.results as unknown[]).length).toBeGreaterThan(0);
+  });
+
+  it('still answers when only the leader fell over', async () => {
+    answerWith(new Error('Upstream timed out'), nominatimHit);
+
+    const { status, body } = await call(uniqueQuery('Krakow'));
+
+    expect(status).toBe(200);
+    expect((body.results as unknown[]).length).toBeGreaterThan(0);
+  });
+
+  /* The one case where an empty list is the truth: both indexes answered, and
+     neither has ever heard of it. */
+  it('answers 200 with nothing when both replied and neither knew it', async () => {
+    answerWith({ features: [] }, []);
+
+    const { status, body } = await call(uniqueQuery('qqzzxx not a place'));
+
+    expect(status).toBe(200);
+    expect(body.results).toEqual([]);
+    expect(body.error).toBeUndefined();
+  });
+});
+
+describe('what the door remembers', () => {
+  /* lib/sourceCache refuses to serve an entry with no rows — right for a camera
+     index, where empty means the fetch went wrong, and exactly wrong here, where
+     it means the world has no such place. Under that rule every miss re-paid the
+     full upstream cost, which is how one typo came to cost 8 s every time it was
+     repeated. */
+  it('remembers a confirmed nothing instead of re-asking for it', async () => {
+    answerWith({ features: [] }, []);
+    const q = uniqueQuery('nowhere at all');
+
+    await call(q);
+    const afterFirst = httpJsonMock.mock.calls.length;
+    await call(q);
+
+    expect(httpJsonMock.mock.calls.length, 'the empty answer was not cached').toBe(afterFirst);
+  });
+
+  it('never remembers a failure', async () => {
+    const q = uniqueQuery('flaky');
+
+    answerWith(new Error('Upstream timed out'), new Error('Upstream timed out'));
+    expect((await call(q)).status).toBe(504);
+
+    // The outage passes; the very next ask must reach the upstreams again.
+    answerWith(photonHit, nominatimHit);
+    const { status, body } = await call(q);
+
+    expect(status).toBe(200);
+    expect((body.results as unknown[]).length).toBeGreaterThan(0);
+  });
+
+  /* A merge missing half its sources is a usable reply but not an authoritative
+     "this place does not exist", and caching it would pin a partial outage in
+     place for ten minutes. */
+  it('does not remember a half-answer', async () => {
+    const q = uniqueQuery('partial');
+
+    answerWith(photonHit, new Error('HTTP 429'));
+    await call(q);
+    const afterPartial = httpJsonMock.mock.calls.length;
+
+    await call(q);
+    expect(httpJsonMock.mock.calls.length, 'a partial answer was cached').toBeGreaterThan(afterPartial);
   });
 });

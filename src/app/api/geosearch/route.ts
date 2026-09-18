@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
-import { httpJson, optional } from '@/lib/httpJson';
-import { cachedSource } from '@/lib/sourceCache';
+import { httpJson } from '@/lib/httpJson';
+import { processSingleton } from '@/lib/process-singleton';
 
 export const maxDuration = 20;
 
@@ -212,19 +212,86 @@ export function mergeResults(primary: GeoResult[], secondary: GeoResult[], limit
   return out;
 }
 
+/**
+ * Photon leads, so it gets the longer budget; Nominatim supplements, so it gets
+ * a shorter one and is allowed to lose the race without taking the answer down
+ * with it.
+ *
+ * Both were 8000 ms, and both ran under a Promise.all that waited for the
+ * slower. Measured against the live services that was not a ceiling but the
+ * common case: "New York City" cost 8.0 s three times running and came back
+ * empty, because an empty list was also what a timeout produced.
+ */
+const PHOTON_TIMEOUT_MS = 12000;
+const NOMINATIM_TIMEOUT_MS = 7000;
+
+/**
+ * Did the upstream ANSWER, and separately, what did it say?
+ *
+ * The whole bug this route carried was collapsing those two questions into one
+ * empty array. `optional()` is right for enrichment that may be skipped; it is
+ * wrong here, where the difference between "no such place" and "the geocoder
+ * did not reply" is the difference between a true statement and a false one.
+ */
+type Attempt = { ok: true; rows: GeoResult[] } | { ok: false; error: string };
+
+async function attempt(p: Promise<GeoResult[]>): Promise<Attempt> {
+  try {
+    return { ok: true, rows: await p };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 async function searchPhoton(q: string, lat?: number, lng?: number): Promise<GeoResult[]> {
   let url = `${PHOTON}/?q=${encodeURIComponent(q)}&limit=8&lang=en`;
   // Bias toward what the operator is currently looking at
   if (Number.isFinite(lat) && Number.isFinite(lng)) url += `&lat=${lat}&lon=${lng}`;
-  const json = await httpJson<{ features?: PhotonFeature[] }>(url, { timeoutMs: 8000 });
+  const json = await httpJson<{ features?: PhotonFeature[] }>(url, { timeoutMs: PHOTON_TIMEOUT_MS });
   return (json.features || []).map(normalizePhoton).filter((r): r is GeoResult => r !== null);
 }
 
 async function searchNominatim(q: string): Promise<GeoResult[]> {
   const url = `${NOMINATIM}?q=${encodeURIComponent(q)}&format=json&limit=6&addressdetails=0`;
-  const json = await httpJson<NominatimRow[]>(url, { timeoutMs: 8000 });
+  const json = await httpJson<NominatimRow[]>(url, { timeoutMs: NOMINATIM_TIMEOUT_MS });
   return (Array.isArray(json) ? json : []).map(normalizeNominatim).filter((r): r is GeoResult => r !== null);
 }
+
+/**
+ * A cache of ANSWERS, which is not the same as a cache of rows.
+ *
+ * lib/sourceCache deliberately refuses to serve an entry with no rows, because
+ * for a camera index an empty answer means the fetch went wrong. Here it means
+ * the opposite: the world was asked and it has no such place, which is a fact
+ * worth keeping. Storing it under that rule was impossible — every miss re-paid
+ * the full upstream cost, which is how one typo came to cost 8 s on every
+ * keystroke that repeated it.
+ *
+ * So: a local store that caches an empty answer and never caches a failure.
+ */
+interface GeoEntry {
+  results: GeoResult[];
+  expiresAt: number;
+  inflight: Promise<GeoResult[]> | null;
+}
+
+const geoCache = processSingleton('geosearch.answers', () => new Map<string, GeoEntry>());
+
+const GEO_TTL_MS = 10 * 60 * 1000;
+const GEO_MAX_ENTRIES = 500;
+
+/** Map keeps insertion order, so the oldest question evicts first. */
+function evictGeoIfNeeded(): void {
+  if (geoCache.size <= GEO_MAX_ENTRIES) return;
+  for (const k of geoCache.keys()) {
+    if (geoCache.size <= GEO_MAX_ENTRIES) break;
+    if (geoCache.get(k)?.inflight) continue;
+    geoCache.delete(k);
+  }
+}
+
+/** Thrown when neither index answered — never when both answered "no match". */
+class GeocoderUnavailable extends Error {}
 
 export async function GET(request: Request) {
   try {
@@ -241,23 +308,76 @@ export async function GET(request: Request) {
       : 'global';
     const key = `geosearch:${q.toLowerCase()}|${biasKey}`;
 
-    const results = await cachedSource<GeoResult>(
-      key,
-      async () => {
+    const now = Date.now();
+    const entry = geoCache.get(key);
+    let results: GeoResult[];
+
+    if (entry && now < entry.expiresAt) {
+      results = entry.results;
+    } else if (entry?.inflight) {
+      // Concurrent misses share one upstream pair rather than stampeding it.
+      results = await entry.inflight;
+    } else {
+      const inflight = (async () => {
         const [photon, nominatim] = await Promise.all([
-          optional(searchPhoton(q, lat, lng)),
-          optional(searchNominatim(q)),
+          attempt(searchPhoton(q, lat, lng)),
+          attempt(searchNominatim(q)),
         ]);
-        return mergeResults(photon || [], nominatim || []);
-      },
-      10 * 60 * 1000,
-    )();
+
+        // Neither index spoke. There is nothing true to say about this place,
+        // so say nothing rather than saying "no such place".
+        if (!photon.ok && !nominatim.ok) {
+          throw new GeocoderUnavailable(
+            `photon: ${photon.error}; nominatim: ${nominatim.error}`,
+          );
+        }
+
+        const merged = mergeResults(
+          photon.ok ? photon.rows : [],
+          nominatim.ok ? nominatim.rows : [],
+        );
+
+        // Cache only a COMPLETE answer. A merge missing half its sources is a
+        // usable reply but not an authoritative "this place does not exist",
+        // and caching it would pin a partial outage in place for ten minutes.
+        if (photon.ok && nominatim.ok) {
+          geoCache.set(key, { results: merged, expiresAt: Date.now() + GEO_TTL_MS, inflight: null });
+          evictGeoIfNeeded();
+        } else {
+          geoCache.delete(key);
+        }
+        return merged;
+      })();
+
+      geoCache.set(key, {
+        results: entry?.results ?? [],
+        expiresAt: entry?.expiresAt ?? 0,
+        inflight,
+      });
+
+      try {
+        results = await inflight;
+      } catch (e) {
+        // Never leave a rejected promise parked where the next caller awaits it.
+        if (geoCache.get(key)?.inflight === inflight) geoCache.delete(key);
+        throw e;
+      }
+    }
 
     return NextResponse.json(
       { results },
       { headers: { 'Cache-Control': 'public, s-maxage=600, stale-while-revalidate=1800' } },
     );
   } catch (error) {
+    if (error instanceof GeocoderUnavailable) {
+      // 504, not 200-with-nothing. A caller that cannot tell these apart will
+      // report a slow network as an empty world.
+      console.error('[OSIRIS] Geosearch upstreams unavailable:', error.message);
+      return NextResponse.json(
+        { results: [], error: 'geocoder_unavailable', detail: error.message },
+        { status: 504 },
+      );
+    }
     console.error('[OSIRIS] Geosearch error:', error);
     return NextResponse.json({ results: [], error: 'Search failed' }, { status: 500 });
   }

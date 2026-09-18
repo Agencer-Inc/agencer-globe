@@ -14,7 +14,7 @@
  */
 
 import { bboxProblems, inBbox, resolvePlace, type Bbox } from '../earth/places';
-import { budgetSpent, spendBudget } from './budget';
+import { budgetSpent, refundBudget, spendBudget } from './budget';
 import { probeCached, peekProbe } from './probe-cache';
 import { placeRows, bboxCentre, countryPoint, type Anchor } from './geo';
 import { bboxToken, sinceBucket, topicToken } from './params';
@@ -292,10 +292,26 @@ export async function runLookup(plan: ProbePlan, deps: LookupDeps): Promise<Prob
         if (!gate.ok) {
           throw Object.assign(new Error('quota exhausted while dispatching'), { probeRefusal: 'quota_exhausted' });
         }
-        const body = await deps.fetchBody(
-          provider.request(plan, deps.credential(provider)),
-          provider.timeoutMs,
-        );
+
+        /* THE SPEND IS A RESERVATION UNTIL THE UPSTREAM ANSWERS.
+           It is taken before the call on purpose — see the note above — but a
+           call that times out or is refused at the socket was never served, so
+           the vendor did not count it and neither should we. Released here so a
+           bad afternoon upstream cannot silently drain a day's allowance
+           without ever returning a row. Parsing is inside the guard too: a body
+           we could not read still cost the vendor a call, and only a fetch that
+           never landed is refunded. */
+        let body: unknown;
+        try {
+          body = await deps.fetchBody(
+            provider.request(plan, deps.credential(provider)),
+            provider.timeoutMs,
+          );
+        } catch (e) {
+          refundBudget(provider.id, now);
+          throw e;
+        }
+
         const { placed, unplaced } = placeRows(provider.parse(body), provider, anchorFor(plan));
         // Recorded under the same key as the rows, so a cache hit reports the
         // same honesty as the call that filled it rather than claiming none.
@@ -398,13 +414,29 @@ function anchorFor(plan: ProbePlan): Anchor | null {
   return { ...centre, label };
 }
 
+/**
+ * WHAT A DEADLINE LOOKS LIKE IN WORDS, WHICH IS NOT THE WORD "TIMEOUT".
+ *
+ * This was `/abort|timeout/i`, and it had never once matched. Nothing in this
+ * codebase writes "timeout" in an error: lib/gdeltEvents says "<url> timed out
+ * after 12000ms", lib/httpJson says "Upstream timed out", and Node itself
+ * raises ETIMEDOUT and ECONNRESET. Every real deadline therefore fell through
+ * to provider_unavailable, and the door answered 502 — "this provider is
+ * broken" — for an upstream that was merely slow. The operator reads those
+ * differently and retries them differently.
+ *
+ * Kept as a spelled-out alternation rather than a loose /tim/ so that a
+ * provider legitimately named something time-ish cannot be read as a deadline.
+ */
+const TIMEOUT_MESSAGE = /\babort|timed?[\s_-]*out|timeout|ETIMEDOUT|ESOCKETTIMEDOUT|ECONNRESET/i;
+
 function refusalFor(e: unknown, providerId: string): ProbeRefused {
   const tagged = (e as { probeRefusal?: string } | null)?.probeRefusal;
   if (tagged === 'quota_exhausted') {
     return refuse('quota_exhausted', `${providerId} ran out of calls while dispatching`);
   }
   const message = e instanceof Error ? e.message : String(e);
-  if (/abort|timeout/i.test(message)) {
+  if (TIMEOUT_MESSAGE.test(message)) {
     return refuse('provider_timeout', `${providerId} did not answer in time: ${message}`);
   }
   return refuse('provider_unavailable', `${providerId} failed: ${message}`);

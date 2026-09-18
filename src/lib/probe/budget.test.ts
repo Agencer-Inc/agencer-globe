@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { budgetSpent, spendBudget, resetBudget, utcDay } from './budget';
+import { budgetSpent, spendBudget, refundBudget, resetBudget, utcDay } from './budget';
 
 const DAY_ONE = Date.parse('2026-09-17T09:00:00Z');
 const LATER_SAME_DAY = Date.parse('2026-09-17T23:59:59Z');
@@ -50,6 +50,55 @@ describe('the call ledger', () => {
   it('reads the day in UTC, so the roll does not move with the host timezone', () => {
     expect(utcDay(Date.parse('2026-09-17T23:30:00Z'))).toBe('2026-09-17');
     expect(utcDay(Date.parse('2026-09-18T00:30:00Z'))).toBe('2026-09-18');
+  });
+
+  /* ── RELEASING A RESERVATION THAT BOUGHT NOTHING ──
+     The spend happens before the call so two concurrent lookups cannot both
+     take the last one. That reserves against an outcome nobody has seen, and an
+     upstream that timed out never served a request — the vendor did not count
+     it, so neither do we. */
+  it('gives back a unit when the call never landed', () => {
+    spendBudget('gdelt', 10, DAY_ONE);
+    spendBudget('gdelt', 10, DAY_ONE);
+    expect(budgetSpent('gdelt', DAY_ONE)).toBe(2);
+
+    refundBudget('gdelt', DAY_ONE);
+    expect(budgetSpent('gdelt', DAY_ONE)).toBe(1);
+  });
+
+  it('lets a provider having a bad afternoon be retried all day', () => {
+    for (let i = 0; i < 50; i++) {
+      expect(spendBudget('gdelt', 2, DAY_ONE).ok, `attempt ${i + 1} was refused`).toBe(true);
+      refundBudget('gdelt', DAY_ONE);
+    }
+    // Fifty timeouts, and the allowance is untouched — which is the difference
+    // between an upstream outage and being locked out of the provider by it.
+    expect(budgetSpent('gdelt', DAY_ONE)).toBe(0);
+  });
+
+  /* A refund is a reservation released, never a credit granted. Floored at zero
+     so a double refund — or one arriving after the day rolled — cannot mint
+     calls that were never reserved. */
+  it('never mints a call: refunding past zero is a no-op', () => {
+    refundBudget('gdelt', DAY_ONE);
+    refundBudget('gdelt', DAY_ONE);
+    expect(budgetSpent('gdelt', DAY_ONE)).toBe(0);
+
+    spendBudget('gdelt', 1, DAY_ONE);
+    refundBudget('gdelt', DAY_ONE);
+    refundBudget('gdelt', DAY_ONE);
+    expect(budgetSpent('gdelt', DAY_ONE)).toBe(0);
+    expect(spendBudget('gdelt', 1, DAY_ONE).ok).toBe(true);
+  });
+
+  it('does not take yesterday’s refund out of today’s allowance', () => {
+    spendBudget('gdelt', 5, DAY_ONE);
+    expect(budgetSpent('gdelt', DAY_ONE)).toBe(1);
+
+    // The call was in flight across midnight; the unit it reserved belongs to a
+    // ledger that no longer exists.
+    refundBudget('gdelt', NEXT_DAY);
+    expect(budgetSpent('gdelt', NEXT_DAY)).toBe(0);
   });
 
   /* Held in the process singleton rather than a module-level Map. Under

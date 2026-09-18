@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { fetchGdeltEvents } from '@/lib/gdeltEvents';
+import { fetchGdeltEvents, isTimeoutError } from '@/lib/gdeltEvents';
 
 export const maxDuration = 60;
 
@@ -49,9 +49,21 @@ export async function GET(req: Request) {
     );
   } catch (error) {
     console.error('[OSIRIS] GDELT events fetch failed:', error);
+
+    /* KEEP THE REASON. THE WORD IS THE WHOLE SIGNAL.
+       This used to answer 502 with the fixed sentence "Failed to fetch GDELT
+       events", discarding the original message. The probe adapter upstream
+       classifies by reading it — /abort|timeout/i means provider_timeout,
+       anything else means provider_unavailable — so laundering the word
+       "timed out" out of a timeout made every deadline arrive as a broken
+       provider, and the operator read "GDELT is down" when GDELT was merely
+       slow. The message goes through verbatim, and the status agrees with it. */
+    const detail = error instanceof Error ? error.message : String(error);
+    const timedOut = isTimeoutError(error);
+
     return NextResponse.json(
-      { events: [], total: 0, error: 'Failed to fetch GDELT events' },
-      { status: 502 }
+      { events: [], total: 0, error: detail, timedOut },
+      { status: timedOut ? 504 : 502 }
     );
   }
 }
