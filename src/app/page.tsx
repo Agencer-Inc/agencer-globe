@@ -9,6 +9,7 @@ import { loadCameraCatalog, mergeCameraCatalog } from '@/lib/camera-catalog';
 import { installControlDoor, parseAllowedOrigins, type Command as ControlCommand } from '@/lib/control-door';
 import { type Bbox } from '@/lib/earth/places';
 import { DEFAULT_ACTIVE_LAYERS, genericLayers } from '@/lib/layers-catalog';
+import { buildPaneReport } from '@/lib/pane-state';
 import {
   EMPTY_PARAMS, hasScope, paramsKey, paramsQuery, type LayerParams, type ProbeSourceStatus,
 } from '@/lib/probe/params';
@@ -323,6 +324,10 @@ export default function Dashboard() {
      writing, and the spread means a future one that forgets cannot corrupt the
      module const for the next mount. */
   const [activeLayers, setActiveLayers] = useState({ ...DEFAULT_ACTIVE_LAYERS });
+  /* Bumped by the report_state verb. A reader that DEMANDS a fresh report gets
+     one by making this effect run again, rather than by a second code path that
+     builds the body differently and could drift from the one above. */
+  const [reportNonce, setReportNonce] = useState(0);
   /* What a PARAMETERISED layer has been asked about, kept separate from
      activeLayers on purpose. activeLayers is a boolean per key and IS the
      control door's runtime vocabulary — the door validates against its keys, so
@@ -1104,45 +1109,56 @@ export default function Dashboard() {
         if (Array.isArray(rows)) counts[row.id] = rows.length;
       }
 
-      const asked: Record<string, unknown> = {};
-      for (const row of genericLayers()) {
-        if (!row.probe) continue;
-        const p = layerParams[row.id];
-        const sources = probeSources[row.id];
-        if (!p && !sources?.length) continue;
-        asked[row.id] = {
-          ...(p?.place ? { place: p.place } : {}),
-          ...(p?.topic ? { topic: p.topic } : {}),
-          ...(sources?.length ? { sources } : {}),
-        };
-      }
-
       void fetch('/api/earth/view', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          layers: activeLayers,
+        body: JSON.stringify(buildPaneReport({
+          activeLayers,
           counts,
-          asked,
+          layerParams,
+          probeSources,
+          probeStatus,
           /* Where the camera actually is, read back off the map rather than
-             inferred from the last fly_to that was SENT. Those are different
-             numbers the moment somebody drags: a verb says where the camera was
-             asked to go, and this says where it ended up. OsirisMap reports its
-             centre on moveend (onMapCenter) and its zoom with it
-             (onViewStateChange), so both are settled values.
-
-             Null until the map has settled once, which is honest: before that
-             there is no position to report, and a default would be a claim. */
+             inferred from the last fly_to that was SENT. Null until it has
+             settled once, which is honest: before that there is no position. */
           camera: mapCenter
-            ? { lat: mapCenter.lat, lng: mapCenter.lng, zoom: mapView.zoom }
+            ? {
+                lat: mapCenter.lat, lng: mapCenter.lng, zoom: mapView.zoom,
+                ...(mapCenter.bounds ? { bounds: mapCenter.bounds } : {}),
+              }
             : null,
-        }),
+          chrome: {
+            chromeVisible, showMarkets, showAlerts, showSpaceCam, showScmPanel,
+            showIntel, showDrawing, showDesktopSearch, showDirections,
+            showRemote, showArcGIS, mobilePanel, isFullscreen,
+          },
+          view: {
+            projection: mapProjection, basemap: mapStyle, theme: osirisTheme,
+            terrainFocus, terrainStatus,
+          },
+          shapes: {
+            drawn: drawnPolygons.map(s => ({ id: s.id, name: s.name, kind: s.kind })),
+            selected: selectedPolygon,
+            drawMode,
+          },
+          // Phase 3 fills this. Until then null is the true answer: nothing can
+          // open a pin, so nothing is open by our doing.
+          selectedFeature: null,
+          activeCamera: activeCamera ? { id: String(activeCamera.id), name: String(activeCamera.name ?? '') } : null,
+        })),
         keepalive: true,
       }).catch(() => { /* reporting is a courtesy; drawing is the job */ });
     }, 400);
 
     return () => clearTimeout(report);
-  }, [activeLayers, layerParams, probeSources, dataVersion, mapCenter, mapView]);
+  }, [
+    activeLayers, layerParams, probeSources, probeStatus, dataVersion,
+    mapCenter, mapView, chromeVisible, showMarkets, showAlerts, showSpaceCam,
+    showScmPanel, showIntel, showDrawing, showDesktopSearch, showDirections,
+    showRemote, showArcGIS, mobilePanel, isFullscreen, mapProjection, mapStyle,
+    osirisTheme, terrainFocus, terrainStatus, drawnPolygons, selectedPolygon,
+    drawMode, activeCamera, reportNonce,
+  ]);
 
   // ── LAYER-AWARE POLLING — only poll data for active layers ──
   useEffect(() => {
