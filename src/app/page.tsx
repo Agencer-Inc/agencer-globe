@@ -1081,6 +1081,61 @@ export default function Dashboard() {
     // and untucking one is the request to take its pins off.
   }, [activeLayers, layerParams, probeSources]);
 
+  /* ── THE PANE SAYS WHAT IT IS SHOWING ──
+     Which layers are up and what they were asked about is BROWSER state, and
+     until now it lived only here. So nothing else could answer "is that already
+     loaded?" — and the brain, asked about Warsaw while this page was holding a
+     fresh worldnews answer for Warsaw, spent a metered call and twenty-five
+     seconds finding out what was already on screen.
+
+     Pushed rather than inferred: the server cannot know a layer is ON, and
+     guessing from which routes have been fetched would report a layer as
+     visible because it was fetched once and switched off since.
+
+     Debounced, because toggling a group flips several layers in a frame and
+     each one would otherwise be its own POST. Failures are ignored on purpose:
+     this is a courtesy to other readers, and a globe that cannot report must
+     still draw. */
+  useEffect(() => {
+    const report = setTimeout(() => {
+      const counts: Record<string, number> = {};
+      for (const row of genericLayers()) {
+        const rows = dataRef.current?.[row.paint.dataKey];
+        if (Array.isArray(rows)) counts[row.id] = rows.length;
+      }
+
+      const asked: Record<string, unknown> = {};
+      for (const row of genericLayers()) {
+        if (!row.probe) continue;
+        const p = layerParams[row.id];
+        const sources = probeSources[row.id];
+        if (!p && !sources?.length) continue;
+        asked[row.id] = {
+          ...(p?.place ? { place: p.place } : {}),
+          ...(p?.topic ? { topic: p.topic } : {}),
+          ...(sources?.length ? { sources } : {}),
+        };
+      }
+
+      void fetch('/api/earth/view', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          layers: activeLayers,
+          counts,
+          asked,
+          /* Not sent: the camera. This component pushes fly-to but never reads
+             the map back, so there is no honest number to report and an invented
+             one would be worse than the absence. */
+          camera: null,
+        }),
+        keepalive: true,
+      }).catch(() => { /* reporting is a courtesy; drawing is the job */ });
+    }, 400);
+
+    return () => clearTimeout(report);
+  }, [activeLayers, layerParams, probeSources, dataVersion]);
+
   // ── LAYER-AWARE POLLING — only poll data for active layers ──
   useEffect(() => {
     const intervals: ReturnType<typeof setInterval>[] = [];

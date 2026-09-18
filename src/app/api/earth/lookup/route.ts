@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { jsonUtf8 } from '@/lib/json-utf8';
 import { chooseProvider, planLookup, runLookup } from '@/lib/probe/lookup';
+import { resolvePlaceName, type ResolvedPlace } from '@/lib/probe/resolve-place';
 import { fetchProbeBody } from '@/lib/probe/fetch-body';
 import { PROBE_PROVIDERS } from '@/lib/probe/registry';
 import { earthServerEnabled, EARTH_SERVER_FLAG, USER_HEADER } from '@/lib/earth/settings';
@@ -126,7 +127,40 @@ export async function POST(request: NextRequest) {
     input = { ...body, provider: chosen.provider.id };
   }
 
-  const planned = planLookup(input, { userId });
+  let planned = planLookup(input, { userId });
+
+  /* A PLACE NAME IS RESOLVED HERE, NOT BY THE CALLER.
+     The brain used to do this itself: POST /api/earth/resolve, read the
+     candidates, pick one, then POST here with the box. Two round trips for one
+     question — and the pane door already geocoded while this one still did not,
+     so the same server answered "Warsaw" for the panel and refused it for the
+     brain. Same server, same name, two answers.
+
+     Now the name comes straight here and the globe does the whole path. Which
+     one it picked rides back on the answer, so a caller can say "Warsaw,
+     Masovian Voivodeship" rather than implying there was only one Warsaw. */
+  let resolvedPlace: ResolvedPlace | null = null;
+  if (!planned.ok && planned.refusal === 'place_unknown' && typeof body.place === 'string') {
+    try {
+      resolvedPlace = await resolvePlaceName(body.place, request.nextUrl.origin);
+    } catch (error) {
+      // Could-not-ask is not no-such-place, and reporting it as one is how a
+      // slow geocoder became "nothing on earth matched New York".
+      return jsonUtf8(
+        {
+          ok: false,
+          refusal: 'provider_timeout',
+          detail: `could not resolve ${JSON.stringify(body.place)}: ${error instanceof Error ? error.message : String(error)}`,
+          timestamp: new Date().toISOString(),
+        },
+        { status: 504 },
+      );
+    }
+    if (resolvedPlace) {
+      planned = planLookup({ ...input, place: undefined, bbox: resolvedPlace.bbox }, { userId });
+    }
+  }
+
   if (!planned.ok) {
     return jsonUtf8(
       { ...planned, timestamp: new Date().toISOString() },
@@ -143,7 +177,13 @@ export async function POST(request: NextRequest) {
   }
 
   return jsonUtf8(
-    { ...outcome, timestamp: new Date().toISOString() },
+    {
+      ...outcome,
+      // Which place the name became, so a caller reports the one it got rather
+      // than implying the name was unambiguous.
+      ...(resolvedPlace ? { resolvedPlace } : {}),
+      timestamp: new Date().toISOString(),
+    },
     { headers: { 'Cache-Control': 'no-store' } },
   );
 }

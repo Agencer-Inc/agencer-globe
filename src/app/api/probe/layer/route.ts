@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { jsonUtf8 } from '@/lib/json-utf8';
 import { chooseProvider, planLookup, runLookup } from '@/lib/probe/lookup';
+import { resolvePlaceName, GeocoderUnreachable, type ResolvedPlace } from '@/lib/probe/resolve-place';
 import { fetchProbeBody } from '@/lib/probe/fetch-body';
 import { parseParams, paramsQuery } from '@/lib/probe/params';
 import { probeDoorEnabled, PROBE_DOOR_FLAG } from '@/lib/probe/settings';
@@ -32,61 +33,6 @@ import type { ProbeRefusal } from '@/lib/probe/types';
 
 /** The caller name this route uses. Not a person; a door saying which door it is. */
 export const PANE_USER = 'osiris-pane';
-
-/** Long enough for geosearch's own Photon-plus-Nominatim pair and its merge. */
-const GEOCODE_TIMEOUT_MS = 20_000;
-
-/**
- * Turn a typed place name into a box, using the geocoder this app already has.
- *
- * WHY THIS IS HERE AT ALL. planLookup resolves a place against
- * lib/earth/places.ts, which is FIVE hand-typed boxes — paris, tokyo, japan,
- * ankara, istanbul. That is right for the planner: it is synchronous, it never
- * touches the network, and a fuzzy index behind it would make "Springfield"
- * silently one of forty Springfields. But it meant the panel refused every
- * other place on earth. Measured from one session's log:
- *
- *   ?provider=worldnews&place=Poland  400
- *   ?provider=newsdata&place=warsaw   400
- *   ?provider=currents&place=japan    200   (one of the five)
- *   ?provider=gdelt&place=JP          400
- *
- * — an operator typing real place names into a box that advertises "Ask about a
- * place" and being told five of them exist.
- *
- * So the NAME is resolved here, on a door a person rings deliberately, exactly
- * as the brain resolves one before calling the lookup door: geocode, take a
- * box, send the box. The planner stays synchronous and unfuzzy; the five hand
- * rows stay the reviewed shortcuts they were written to be, and are tried first
- * so a demo place never depends on an upstream.
- *
- * Returns null when the geocoder answered and knew nothing — a real "no such
- * place" — and throws when it could not be reached, because those are different
- * facts and the caller refuses them differently.
- */
-async function geocodeToBbox(name: string, origin: string): Promise<[number, number, number, number] | null> {
-  const res = await fetch(
-    `${origin}/api/geosearch?q=${encodeURIComponent(name)}`,
-    { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(GEOCODE_TIMEOUT_MS) },
-  );
-  if (!res.ok) throw new Error(`the geocoder answered ${res.status}`);
-
-  const data = await res.json() as { results?: { bbox?: number[]; lat?: number; lng?: number }[] };
-  const hit = Array.isArray(data.results) ? data.results[0] : undefined;
-  if (!hit) return null;
-
-  // A box the publisher drew is the honest answer. Where one was not published,
-  // a small square around the point is the same fallback the resolve door's
-  // candidates carry, and it is marked `derived` there for the same reason.
-  if (Array.isArray(hit.bbox) && hit.bbox.length === 4 && hit.bbox.every(Number.isFinite)) {
-    return hit.bbox as [number, number, number, number];
-  }
-  if (typeof hit.lat === 'number' && typeof hit.lng === 'number') {
-    const pad = 0.15; // ~15km, wide enough that a city's news is inside it
-    return [hit.lng - pad, hit.lat - pad, hit.lng + pad, hit.lat + pad];
-  }
-  return null;
-}
 
 const REFUSAL_STATUS: Record<ProbeRefusal, number> = {
   anonymous: 401,
@@ -151,29 +97,15 @@ export async function GET(request: NextRequest) {
   let planned = planLookup({ ...withProvider, place: params.place ?? undefined }, ctx);
 
   /* THE FIVE HAND ROWS ARE A SHORTCUT, NOT THE WHOLE EARTH.
-     planLookup knows paris, tokyo, japan, ankara and istanbul, and refuses
-     everything else by name. That is correct for a synchronous planner — see
-     geocodeToBbox above — but on this door it meant an operator typing "Poland"
-     into a box labelled "ask about a place" was told Poland does not exist. So
-     a place the table does not hold is geocoded here and sent on as a BOX,
-     which is what the brain already does before calling the other door. */
+     planLookup knows paris, tokyo, japan, ankara and istanbul and refuses every
+     other name — correct for a synchronous planner, and not the earth. A place
+     the table does not hold is geocoded and sent on as a BOX. See
+     lib/probe/resolve-place.ts, which both doors share so they cannot disagree
+     about how wide the world is. */
+  let resolvedPlace: ResolvedPlace | null = null;
   if (!planned.ok && planned.refusal === 'place_unknown' && params.place) {
     try {
-      const bbox = await geocodeToBbox(params.place, request.nextUrl.origin);
-      if (bbox) {
-        planned = planLookup({ ...withProvider, bbox }, ctx);
-      } else {
-        return jsonUtf8(
-          {
-            ok: false,
-            refusal: 'place_unknown',
-            detail: `the geocoder has no place called ${JSON.stringify(params.place)}`,
-            items: [],
-            timestamp: new Date().toISOString(),
-          },
-          { status: 400 },
-        );
-      }
+      resolvedPlace = await resolvePlaceName(params.place, request.nextUrl.origin);
     } catch (error) {
       /* Could-not-ask, which is not the same fact as no-such-place and must not
          be reported as one — the whole reason /api/geosearch now answers 504
@@ -189,6 +121,20 @@ export async function GET(request: NextRequest) {
         { status: 504 },
       );
     }
+
+    if (!resolvedPlace) {
+      return jsonUtf8(
+        {
+          ok: false,
+          refusal: 'place_unknown',
+          detail: `the geocoder has no place called ${JSON.stringify(params.place)}`,
+          items: [],
+          timestamp: new Date().toISOString(),
+        },
+        { status: 400 },
+      );
+    }
+    planned = planLookup({ ...withProvider, bbox: resolvedPlace.bbox }, ctx);
   }
 
   if (!planned.ok) {
