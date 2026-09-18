@@ -536,6 +536,11 @@ export default function Dashboard() {
             setDrawnPolygons([]);
             setSelectedPolygon(null);
             break;
+          case 'report_state':
+            // Re-runs the reporting effect, which is the ONE place the body is
+            // built. Nothing here builds a second one.
+            setReportNonce(n => n + 1);
+            break;
           case 'set_layer_params':
             /* Writes the question only. Switching the layer ON stays set_layers'
                job, so a sender that wants both sends both and each is acked for

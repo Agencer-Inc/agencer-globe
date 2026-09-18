@@ -130,7 +130,8 @@ export type ControlVerb =
   | 'open_camera'
   | 'draw_shape'
   | 'clear_shapes'
-  | 'set_layer_params';
+  | 'set_layer_params'
+  | 'report_state';
 
 /**
  * The most vertices one shape may carry.
@@ -242,7 +243,14 @@ export type Command =
       verb: 'set_layer_params';
       layer: string;
       params: { place: string | null; bbox: Bbox | null; country: string | null; topic: string | null; since: string | null };
-    };
+    }
+  /**
+   * Demands a fresh push. Takes no argument and validates nothing.
+   *
+   * PERFORMS A REPORT, DOES NOT ANSWER ONE — see the case in planVerb for why
+   * this is the one line the whole file holds.
+   */
+  | { verb: 'report_state' };
 
 /** The live state planVerb needs to decide. Read at call time, never closed over. */
 export interface DoorContext {
@@ -357,6 +365,7 @@ function refusal(
 const VERBS: readonly string[] = [
   'set_layers', 'fly_to', 'fit_bounds', 'set_projection', 'set_basemap',
   'set_chrome', 'open_camera', 'draw_shape', 'clear_shapes', 'set_layer_params',
+  'report_state',
 ];
 
 const DRAW_MODES: readonly DrawMode[] = ['polygon', 'rectangle', 'circle', 'line'];
@@ -795,6 +804,24 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
         outcome: 'apply',
         command: { verb: name },
         ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { cleared: 'all' } },
+      };
+    }
+
+    case 'report_state': {
+      /* PERFORMS A REPORT, DOES NOT ANSWER ONE. The ack says the push was
+         ordered; the state itself goes to /api/earth/view, which is where every
+         other reader already looks. A verb that RETURNED the state would make
+         this an asking door, which is the one line this file holds.
+
+         THE FAULT THIS WAS CUT FOR: the pane pushes only when its state
+         CHANGES, so a globe nobody has touched for a minute reports an age past
+         VIEW_STALE_MS and a reader is told to distrust a description that is
+         exactly right. Measured on the rig: reports aged 47s then 67s, the
+         second carrying the distrust warning, on a still globe. */
+      return {
+        outcome: 'apply',
+        command: { verb: name },
+        ack: { v: PROTOCOL, ok: true, id, verb: name, changed: {} },
       };
     }
 

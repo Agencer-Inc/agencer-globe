@@ -611,6 +611,20 @@ describe('the new verbs obey the door the old ones do', () => {
   });
 });
 
+describe('report_state — demands a fresh push, answers nothing itself', () => {
+  it('accepts report_state and acks it', () => {
+    const d = planVerb(
+      msg({ verb: 'report_state' }),
+      true,
+      ctx({ knownLayerIds: ['day_night'], parameterisedLayerIds: [] }),
+    );
+    expect(d.outcome).toBe('apply');
+    if (d.outcome !== 'apply') throw new Error(`expected apply, got ${d.outcome}`);
+    expect(d.command).toEqual({ verb: 'report_state' });
+    expect(d.ack).toMatchObject({ ok: true, verb: 'report_state' });
+  });
+});
+
 describe('set_layers only — the anti-overload scope', () => {
   it('turns on exactly what was asked and everything else off', () => {
     const got = planVerb(msg({ verb: 'set_layers', only: ['flights'] }), true, ctx());
