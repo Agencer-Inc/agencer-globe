@@ -625,6 +625,33 @@ describe('report_state — demands a fresh push, answers nothing itself', () => 
   });
 });
 
+describe('select_feature — opens a pin, does not answer for it', () => {
+  it('accepts a known layer and a featureId', () => {
+    const d = planVerb(msg({ verb: 'select_feature', layer: 'flights', featureId: 'r42' }), true, ctx());
+    expect(d.outcome).toBe('apply');
+    if (d.outcome !== 'apply') throw new Error(`expected apply, got ${d.outcome}`);
+    expect(d.command).toEqual({ verb: 'select_feature', layer: 'flights', featureId: 'r42' });
+  });
+
+  it('refuses an unknown layer', () => {
+    const d = planVerb(msg({ verb: 'select_feature', layer: 'not_a_layer', featureId: 'r42' }), true, ctx());
+    expect(d.outcome).toBe('refuse');
+    if (d.outcome !== 'refuse') throw new Error(`expected refuse, got ${d.outcome}`);
+    expect(d.ack.ok).toBe(false);
+    if (d.ack.ok) throw new Error('expected ok: false');
+    expect(d.ack.refused).toBe('unknown_layer');
+  });
+
+  it('refuses a missing featureId', () => {
+    const d = planVerb(msg({ verb: 'select_feature', layer: 'flights' }), true, ctx());
+    expect(d.outcome).toBe('refuse');
+    if (d.outcome !== 'refuse') throw new Error(`expected refuse, got ${d.outcome}`);
+    expect(d.ack.ok).toBe(false);
+    if (d.ack.ok) throw new Error('expected ok: false');
+    expect(d.ack.refused).toBe('malformed');
+  });
+});
+
 describe('set_layers only — the anti-overload scope', () => {
   it('turns on exactly what was asked and everything else off', () => {
     const got = planVerb(msg({ verb: 'set_layers', only: ['flights'] }), true, ctx());

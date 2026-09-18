@@ -580,6 +580,12 @@ export default function Dashboard() {
             }
             break;
           }
+          case 'select_feature':
+            /* ts, not just the id: asking twice for the same pin is a real ask
+               ("show me that one again" after the operator closed it), and a
+               bare id would be a no-op the second time while still being acked. */
+            setOpenFeature({ layer: command.layer, id: command.featureId, ts: Date.now() });
+            break;
         }
       },
     });

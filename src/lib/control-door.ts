@@ -2,10 +2,12 @@
  * OSIRIS — the remote-control door.
  *
  * A parent web app drives this globe without a reload by posting messages at
- * the window. Nine verbs: set layers, fly to a coordinate, fit a bounding box,
- * set the projection, set the basemap, show or hide the chrome, open a camera,
- * draw a shape, clear the shapes. Every accepted verb answers with an ack naming what
- * changed; every rejected one answers with a refusal named in words.
+ * the window. Twelve verbs: set layers, fly to a coordinate, fit a bounding
+ * box, set the projection, set the basemap, show or hide the chrome, open a
+ * camera, draw a shape, clear the shapes, set a parameterised layer's inputs,
+ * demand a fresh state report, and open a feature's popup. Every accepted verb
+ * answers with an ack naming what changed; every rejected one answers with a
+ * refusal named in words.
  *
  * EVERY VERB HERE PERFORMS. None of them answers a question, and an ack says
  * what CHANGED rather than what is there — so "how far is that?" and "what is
@@ -131,7 +133,8 @@ export type ControlVerb =
   | 'draw_shape'
   | 'clear_shapes'
   | 'set_layer_params'
-  | 'report_state';
+  | 'report_state'
+  | 'select_feature';
 
 /**
  * The most vertices one shape may carry.
@@ -250,7 +253,15 @@ export type Command =
    * PERFORMS A REPORT, DOES NOT ANSWER ONE — see the case in planVerb for why
    * this is the one line the whole file holds.
    */
-  | { verb: 'report_state' };
+  | { verb: 'report_state' }
+  /**
+   * Open one feature's popup. This verb OPENS a pin — it performs, exactly
+   * like every other row here, and does not answer what the pin says. The
+   * contents travel out in the state report like everything else (see
+   * report_state), so a reader who wants to know what is inside the popup it
+   * opened asks that door, not this one.
+   */
+  | { verb: 'select_feature'; layer: string; featureId: string };
 
 /** The live state planVerb needs to decide. Read at call time, never closed over. */
 export interface DoorContext {
@@ -365,7 +376,7 @@ function refusal(
 const VERBS: readonly string[] = [
   'set_layers', 'fly_to', 'fit_bounds', 'set_projection', 'set_basemap',
   'set_chrome', 'open_camera', 'draw_shape', 'clear_shapes', 'set_layer_params',
-  'report_state',
+  'report_state', 'select_feature',
 ];
 
 const DRAW_MODES: readonly DrawMode[] = ['polygon', 'rectangle', 'circle', 'line'];
@@ -934,6 +945,43 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
         outcome: 'apply',
         command: { verb: name, layer, params: resolved },
         ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { layer, params: resolved } },
+      };
+    }
+
+    case 'select_feature': {
+      /* This door OPENS a pin — it performs, and does not answer what the pin
+         says. The contents travel out in the state report like everything
+         else (see report_state); a verb that answered too would make this an
+         asking door, which report_state's own comment says is the one line
+         this file holds. */
+      const { layer, featureId } = message as { layer?: unknown; featureId?: unknown };
+
+      if (typeof layer !== 'string' || layer.trim() === '') {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'malformed', 'layer must be a non-empty string'),
+          deliverAck: true,
+        };
+      }
+      if (!ctx.knownLayerIds.includes(layer)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'unknown_layer', `this app has no layer called ${layer}`),
+          deliverAck: true,
+        };
+      }
+      if (typeof featureId !== 'string' || featureId.trim() === '') {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'malformed', 'featureId must be a non-empty string'),
+          deliverAck: true,
+        };
+      }
+
+      return {
+        outcome: 'apply',
+        command: { verb: name, layer, featureId },
+        ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { layer, featureId } },
       };
     }
   }
