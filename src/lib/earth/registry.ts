@@ -162,6 +162,13 @@ async function fetchFlights(signal: AbortSignal): Promise<EarthItem[]> {
   const res = await fetch(`${selfOrigin()}/api/flights`, {
     headers: { Accept: 'application/json' },
     signal,
+    /* Said explicitly rather than left to the framework default. This answer is
+       ~4.8MB and Next's data cache refuses anything over 2MB, so any future
+       `revalidate` added here would buy nothing and log a failure on every
+       poll — which is exactly what /api/stats was doing. The scheduler above
+       owns the caching for this layer, and its TTL is deliberately shorter than
+       the route's own. */
+    cache: 'no-store',
   });
   if (!res.ok) throw new Error(`/api/flights answered ${res.status}`);
   const data = (await res.json()) as { commercial_flights?: FlightRow[] };

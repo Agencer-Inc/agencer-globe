@@ -60,15 +60,14 @@ export default function GlobalStatusBar() {
     const fetchData = async () => {
       try {
         const [cryptoRes, quakeRes] = await Promise.allSettled([
-          fetch('https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana&vs_currencies=usd&include_24hr_change=true')
-            .then(res => res.ok ? res.json() : Promise.reject('CoinGecko error'))
-            .then(data => {
-              const prices: CryptoPrice[] = [];
-              if (data.bitcoin?.usd) prices.push({ symbol: 'BTC', price: data.bitcoin.usd, change24h: data.bitcoin.usd_24h_change });
-              if (data.ethereum?.usd) prices.push({ symbol: 'ETH', price: data.ethereum.usd, change24h: data.ethereum.usd_24h_change });
-              if (data.solana?.usd) prices.push({ symbol: 'SOL', price: data.solana.usd, change24h: data.solana.usd_24h_change });
-              return { ok: true, json: async () => prices };
-            }),
+          /* Through our own route, never the vendor directly: CoinGecko sends
+             no Access-Control-Allow-Origin, so every browser call here was
+             blocked by CORS and the ticker stayed empty while the console
+             filled. The route also carries the Demo key, which the keyless
+             tier's 429s were the other half of. */
+          fetch('/api/crypto')
+            .then(res => res.ok ? res.json() : Promise.reject('crypto route error'))
+            .then((prices: CryptoPrice[]) => ({ ok: true, json: async () => prices })),
           fetch('https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson')
             .then(res => res.ok ? res.json() : Promise.reject('USGS error'))
             .then(data => ({
