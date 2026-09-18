@@ -23,6 +23,16 @@ import type { Bbox } from '../earth/places';
  * single vocabulary the control door validates against.
  */
 export interface LayerParams {
+  /**
+   * WHICH upstream to ask. Null means the layer's catalogue default.
+   *
+   * It lives with the scope rather than beside it because it is part of the
+   * QUESTION: "news in Krakow according to GDELT" and "according to worldnews"
+   * are two different questions with two different answers, two different
+   * costs, and two different geo tiers. A key that ignored it would serve one
+   * provider's rows under the other's name.
+   */
+  provider: string | null;
   place: string | null;
   bbox: Bbox | null;
   /** ISO 3166-1 alpha-2, for upstreams that filter by country, not by area. */
@@ -31,7 +41,7 @@ export interface LayerParams {
   since: string | null;
 }
 
-export const EMPTY_PARAMS: LayerParams = { place: null, bbox: null, country: null, topic: null, since: null };
+export const EMPTY_PARAMS: LayerParams = { provider: null, place: null, bbox: null, country: null, topic: null, since: null };
 
 /** True when a parameterised layer has been given enough to ask anything. */
 export function hasScope(params: LayerParams): boolean {
@@ -93,12 +103,17 @@ export function paramsKey(params: LayerParams, now: number = Date.now()): string
         : 'global';
   const topic = params.topic ? topicToken(params.topic) : '-';
   const since = params.since ? (sinceBucket(params.since, now) ?? '-') : '-';
-  return `${scope}|${topic}|${since}`;
+  // The provider leads, because it is the first thing that makes two questions
+  // different. The server's own cache key opens with it for the same reason.
+  const provider = params.provider ?? '-';
+  return `${provider}|${scope}|${topic}|${since}`;
 }
 
 /** The parameters as a query string, for a route that takes them on a GET. */
 export function paramsQuery(params: LayerParams): string {
   const search = new URLSearchParams();
+  // Deliberately NOT sent: the route takes ?provider= separately, because it
+  // selects the adapter rather than describing the question asked of it.
   if (params.place) search.set('place', params.place);
   if (params.bbox) search.set('bbox', params.bbox.join(','));
   if (params.country) search.set('country', params.country);
@@ -122,6 +137,7 @@ export function parseParams(search: URLSearchParams): LayerParams {
     if (parts.length === 4 && parts.every(Number.isFinite)) bbox = parts as Bbox;
   }
   return {
+    provider: search.get('provider') || null,
     place: search.get('place') || null,
     bbox,
     country: search.get('country') || null,

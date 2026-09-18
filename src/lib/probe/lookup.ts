@@ -262,7 +262,15 @@ export function planLookup(input: ProbeInput, ctx: LookupContext = {}): PlanOutc
 /** How the impure half reaches the network. Injected so tests never do. */
 export interface LookupDeps {
   fetchBody: (request: { url: string; headers: Record<string, string> }, timeoutMs: number) => Promise<unknown>;
-  credential: (provider: ProbeProvider) => string;
+  /**
+   * The finished credential for this provider.
+   *
+   * Allowed to be async because one vendor's credential is not a value sitting
+   * in the env but a short-lived token obtained by presenting one — see
+   * ProbeProvider.credentialExchange. Every other implementation stays a plain
+   * synchronous env read and satisfies this unchanged.
+   */
+  credential: (provider: ProbeProvider) => string | Promise<string>;
   now?: number;
 }
 
@@ -288,6 +296,17 @@ export async function runLookup(plan: ProbePlan, deps: LookupDeps): Promise<Prob
       provider.ttlMs,
       async () => {
         fetched = true;
+
+        /* THE CREDENTIAL IS RESOLVED BEFORE THE LEDGER IS TOUCHED.
+           For every vendor but one this is an env read and the order does not
+           matter. ACLED issues no key: its credential is a token obtained by
+           exchanging an email and password, which is itself a network call that
+           can fail. Resolved first so a token endpoint having a bad morning
+           cannot consume a unit of a quota it never reached the vendor to
+           spend. Awaited because that exchange is async; the plain env reads
+           are not, and `await` on a string is free. */
+        const key = await deps.credential(provider);
+
         const gate = spendBudget(provider.id, provider.quota.perDay, now);
         if (!gate.ok) {
           throw Object.assign(new Error('quota exhausted while dispatching'), { probeRefusal: 'quota_exhausted' });
@@ -304,7 +323,7 @@ export async function runLookup(plan: ProbePlan, deps: LookupDeps): Promise<Prob
         let body: unknown;
         try {
           body = await deps.fetchBody(
-            provider.request(plan, deps.credential(provider)),
+            provider.request(plan, key),
             provider.timeoutMs,
           );
         } catch (e) {

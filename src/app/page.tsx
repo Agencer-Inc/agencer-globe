@@ -519,7 +519,19 @@ export default function Dashboard() {
                things and acking once. The fetch follows from the state change,
                through the same effect a human typing in the panel goes through,
                so there is one fetch path and not two. */
-            setLayerParams(prev => ({ ...prev, [command.layer]: command.params }));
+            /* The verb carries the QUESTION and not the source. Whoever is
+               driving the panel chose which upstream to ask, and a brain that
+               re-asks about somewhere else has said nothing about wanting that
+               changed — so the provider is carried across rather than reset to
+               the catalogue default under them. */
+            setLayerParams(prev => ({
+              ...prev,
+              [command.layer]: {
+                ...EMPTY_PARAMS,
+                provider: prev[command.layer]?.provider ?? null,
+                ...command.params,
+              },
+            }));
             break;
           case 'open_camera': {
             const cameras = dataRef.current?.cameras as Array<{ id: string | number }> | undefined;
@@ -835,12 +847,17 @@ export default function Dashboard() {
         const params = layerParams[row.id] ?? EMPTY_PARAMS;
         if (!hasScope(params)) continue;
 
+        /* paramsKey opens with the provider, so switching upstream is a new
+           question and fetches again rather than re-drawing the last one's rows
+           under a different name. */
         const key = `${row.id}|${paramsKey(params)}`;
         if (layerFetchedRef.current.has(key)) continue;
 
+        // The catalogue names the default; the panel may override it.
+        const provider = params.provider ?? row.probe.provider;
         const query = paramsQuery(params);
         fetchEndpoint(
-          `${row.appRoute}?provider=${encodeURIComponent(row.probe.provider)}&${query}`,
+          `${row.appRoute}?provider=${encodeURIComponent(provider)}&${query}`,
           (d: Record<string, unknown>) => ({ [dataKey]: d[rowsKey] }),
         );
         layerFetchedRef.current.add(key);

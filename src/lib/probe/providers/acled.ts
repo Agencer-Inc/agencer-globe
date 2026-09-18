@@ -20,10 +20,11 @@
  *
  * AUTH HAS CHANGED. The old `key=` + `email=` query parameters are retired;
  * it is OAuth now — POST /oauth/token for an access token (24h, refresh 14d)
- * and a Bearer header. This adapter takes the ACCESS TOKEN directly, because
- * the provider contract has one credential and a token refresh is a second
- * moving part that belongs with whatever stores it, not inside a pure
- * request() builder. The env var name says so.
+ * and a Bearer header. request() below still takes a finished token and stays
+ * pure; the exchange that produces it lives in lib/probe/acled-token.ts and is
+ * reached through `credentialExchange`. What goes in the env is the email and
+ * password, because a 24-hour token pasted in by hand is a variable somebody
+ * has to re-paste every morning.
  *
  * Docs: https://acleddata.com/api-documentation/acled-endpoint
  *       https://acleddata.com/knowledge-base/how-precise-are-the-coded-dates-and-locations/
@@ -31,6 +32,7 @@
 
 import type { ProbePlan, ProbeProvider, ProbeRequest } from '../provider';
 import type { GeoPrecision, RawProbeRow } from '../types';
+import { acledAccessToken } from '../acled-token';
 
 const HOST = 'acleddata.com';
 
@@ -82,7 +84,13 @@ export function acledPrecision(grade: unknown): GeoPrecision {
 }
 
 export function requestAcled(plan: ProbePlan, credential: string): ProbeRequest {
-  const url = new URL('/acled/read', `https://${HOST}`);
+  /* THE BASE URL IS /api/acled/read, NOT /acled/read.
+     This read `new URL('/acled/read', ...)` and would have 404'd on the first
+     real call with a perfectly good token — the kind of fault that reads as an
+     authentication problem and sends somebody to check their credentials.
+     ACLED's own documentation is explicit: every request starts
+     https://acleddata.com/api/ and the endpoint is appended to it. */
+  const url = new URL('/api/acled/read', `https://${HOST}`);
   url.searchParams.set('_format', 'json');
   url.searchParams.set('limit', String(Math.min(plan.limit, 500)));
 
@@ -150,8 +158,15 @@ export function parseAcled(body: unknown): RawProbeRow[] {
 export const acledProvider: ProbeProvider = {
   id: 'acled',
   catalogId: 'news_probe',
-  /** The OAuth ACCESS TOKEN, not a legacy api key. See the header. */
-  credentialEnv: 'ACLED_ACCESS_TOKEN',
+  /**
+   * The PASSWORD, because that is the thing an operator can actually put in a
+   * .env file — ACLED issues no key. It names what must be present for the
+   * exchange below to be possible, so a missing credential still refuses by
+   * name and still names a variable somebody can go and set.
+   */
+  credentialEnv: 'ACLED_PASSWORD',
+  /** Email + password in, 24h Bearer token out. See lib/probe/acled-token.ts. */
+  credentialExchange: () => acledAccessToken(),
   host: HOST,
   capability: {
     bbox: true,

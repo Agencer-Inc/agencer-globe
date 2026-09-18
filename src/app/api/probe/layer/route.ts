@@ -46,8 +46,11 @@ const REFUSAL_STATUS: Record<ProbeRefusal, number> = {
   provider_unavailable: 502,
 };
 
-function credential(provider: ProbeProvider): string {
+function credential(provider: ProbeProvider): string | Promise<string> {
   if (provider.credentialEnv === null) return '';
+  // One vendor's credential is not in the env: it is a token exchanged for what
+  // IS in the env. See ProbeProvider.credentialExchange.
+  if (provider.credentialExchange) return provider.credentialExchange();
   return process.env[provider.credentialEnv]?.trim() ?? '';
 }
 

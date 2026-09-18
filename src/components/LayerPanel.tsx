@@ -10,27 +10,66 @@ import {
 import StyleStudio from './StyleStudio';
 import { TERRAIN_MIN_ZOOM, type TerrainStatus } from '@/lib/map-terrain';
 import { EMPTY_PARAMS, type LayerParams } from '@/lib/probe/params';
+import { osirisLayer } from '@/lib/layers-catalog';
+
+/** One row of GET /api/earth/lookup, which is where this list comes from. */
+interface ProbeProviderOption {
+  id: string;
+  geoTier: string;
+  keyless: boolean;
+  credentialPresent: boolean;
+  credentialEnv: string | null;
+  capability: { bbox: boolean; country: boolean; needsTopic: boolean };
+}
 
 /**
- * The place box under a parameterised layer.
+ * The source picker and place box under a parameterised layer.
  *
  * COMMITTED ON SUBMIT, NEVER ON KEYSTROKE. Every commit is a question, and for
  * a metered provider a question is a paid call — typing "Paris" one letter at a
- * time would be five of them. So the field holds a local draft and only writes
+ * time would be five of them. So the fields hold a local draft and only write
  * up when the user presses Enter or the button, which is also why it is a form.
+ *
+ * WHY THE SOURCE IS A CHOICE AT ALL. Both front ends used to hardcode `gdelt`:
+ * the catalogue row named it and the tool description told the model to use it
+ * "unless told otherwise", with nothing anywhere to tell it otherwise. Six
+ * providers were wired, keyed and unreachable — and the one that could be
+ * reached was the one that was timing out.
  */
 function ProbeScopeBox({
   layerKey,
+  defaultProvider,
   params,
   setLayerParams,
 }: {
   layerKey: string;
+  /** The catalogue's choice, used until the operator picks something else. */
+  defaultProvider: string;
   params?: LayerParams;
   setLayerParams: React.Dispatch<React.SetStateAction<Record<string, LayerParams>>>;
 }) {
   const committed = params ?? EMPTY_PARAMS;
   const [place, setPlace] = useState(committed.place ?? '');
   const [topic, setTopic] = useState(committed.topic ?? '');
+  const [provider, setProvider] = useState(committed.provider ?? defaultProvider);
+  const [options, setOptions] = useState<ProbeProviderOption[] | null>(null);
+
+  /* WHICH UPSTREAMS EXIST IS THE SERVER'S ANSWER, NOT A LIST TYPED HERE.
+     GET /api/earth/lookup enumerates every provider with its capability and
+     whether its key is present, and spends nothing doing so. A hard-coded list
+     in this file would offer a provider this deployment cannot call and turn a
+     named refusal into a layer that silently stays empty. */
+  useEffect(() => {
+    let alive = true;
+    fetch('/api/earth/lookup')
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => {
+        if (!alive || !d?.providers) return;
+        setOptions(d.providers as ProbeProviderOption[]);
+      })
+      .catch(() => { /* the select falls back to the catalogue default */ });
+    return () => { alive = false; };
+  }, []);
 
   const commit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,17 +77,41 @@ function ProbeScopeBox({
       ...prev,
       [layerKey]: {
         ...EMPTY_PARAMS,
+        provider,
         place: place.trim() || null,
         topic: topic.trim() || null,
       },
     }));
   };
 
+  const chosen = options?.find(o => o.id === provider);
+  /* Presence is necessary, not sufficient: one provider exchanges what is in
+     the env for a token, so a present variable still has a live call ahead of
+     it. Said here rather than discovered as a 503. */
+  const usable = chosen ? chosen.keyless || chosen.credentialPresent : true;
+
   const dirty = (place.trim() || null) !== committed.place
-    || (topic.trim() || null) !== committed.topic;
+    || (topic.trim() || null) !== committed.topic
+    || provider !== (committed.provider ?? defaultProvider);
 
   return (
     <form onSubmit={commit} className="pl-[22px] pr-1 pb-2 flex flex-col gap-1">
+      <select
+        value={provider}
+        onChange={e => setProvider(e.target.value)}
+        aria-label="Which source to ask"
+        className="w-full bg-white/[0.04] border border-white/10 rounded px-2 py-1 text-[10px] font-mono text-white/80 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/30"
+      >
+        {options === null
+          ? <option value={provider}>{provider}</option>
+          : options.map(o => (
+              <option key={o.id} value={o.id} className="bg-neutral-900">
+                {o.id}
+                {o.keyless ? ' — free' : o.credentialPresent ? '' : ' — no key'}
+                {o.geoTier === 'scoped' ? ' — one marker' : ''}
+              </option>
+            ))}
+      </select>
       <input
         value={place}
         onChange={e => setPlace(e.target.value)}
@@ -65,11 +128,27 @@ function ProbeScopeBox({
       />
       <button
         type="submit"
-        disabled={!dirty || place.trim() === ''}
+        disabled={!dirty || place.trim() === '' || !usable}
         className="self-start px-2 py-0.5 rounded text-[9px] font-mono uppercase tracking-wider border border-white/10 text-white/60 hover:text-white hover:bg-white/10 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-white/60 transition-colors"
       >
         {committed.place ? 'Ask again' : 'Ask'}
       </button>
+      {/* A provider with no key refuses by name at the door. Saying so before
+          the button is pressed beats spending a click to be told. */}
+      {!usable && chosen && (
+        <span className="text-[8px] font-mono text-amber-300/60 leading-snug">
+          {chosen.id} needs {chosen.credentialEnv} in .env before it can be asked.
+        </span>
+      )}
+      {/* A scoped provider filters BY an area and publishes no position per
+          story, so its answer is one marker for the area with the stories in
+          the popup — not a pin per story. Visible here so the difference is a
+          stated property of the source rather than a surprise on the map. */}
+      {chosen?.geoTier === 'scoped' && (
+        <span className="text-[8px] font-mono text-white/25 leading-snug">
+          {chosen.id} says which area a story concerns, never where it happened: one marker, stories inside.
+        </span>
+      )}
       {/* The five hand-typed boxes are the whole geography this server has, and
           a miss refuses by name rather than guessing a nearest match. Saying so
           here beats letting someone discover it as an empty layer. */}
@@ -572,6 +651,7 @@ function LayerPanel({ data, activeLayers, setActiveLayers, layerParams, setLayer
                           {layer.probe && isLayerActive && setLayerParams && (
                             <ProbeScopeBox
                               layerKey={layer.key}
+                              defaultProvider={osirisLayer(layer.key)?.probe?.provider ?? 'gdelt'}
                               params={layerParams?.[layer.key]}
                               setLayerParams={setLayerParams}
                             />

@@ -65,6 +65,22 @@ export interface ProbeProvider {
    */
   credentialEnv: string | null;
   /**
+   * When the thing in the env is not the thing the request needs.
+   *
+   * Every other vendor here issues a key you send verbatim, so `credentialEnv`
+   * names it and the door reads it. ACLED issues no key at all: it takes a
+   * myACLED email and password and answers with a Bearer token that expires in
+   * a day. Pasting one in by hand meant re-pasting it every morning, and
+   * `request()` must stay a pure builder — a refresh living inside it would put
+   * a network call in the one function the fixture tests rely on being pure.
+   *
+   * So the exchange lives here, off to the side: async, called at most once per
+   * lookup, and free to cache whatever it obtains. `credentialEnv` still names
+   * what must be PRESENT for the exchange to be possible, so the no_credential
+   * refusal keeps working and still names a variable the operator can go and set.
+   */
+  credentialExchange?: () => Promise<string>;
+  /**
    * The one host this provider may reach.
    *
    * Pinned by a test. These adapters are written by copying each other, and a

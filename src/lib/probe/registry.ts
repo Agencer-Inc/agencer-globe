@@ -19,6 +19,7 @@ import { gdeltProvider } from './providers/gdelt';
 import { worldNewsProvider } from './providers/worldnews';
 import { serperProvider } from './providers/serper';
 import { acledProvider } from './providers/acled';
+import { eventRegistryProvider } from './providers/eventregistry';
 import { newsdataProvider } from './providers/newsdata';
 import { currentsProvider } from './providers/currents';
 import { newscatcherProvider } from './providers/newscatcher';
@@ -42,6 +43,9 @@ export const PROBE_PROVIDERS: readonly ProbeProvider[] = [
   worldNewsProvider,
   serperProvider,
   acledProvider,
+  // Positioned, but narrowed here rather than upstream: the call is global and
+  // the rows carry their own coordinates, so runLookup filters after placement.
+  eventRegistryProvider,
   // Country-scoped: no box filter exists upstream, so a box-shaped question is
   // refused by name rather than answered with the world.
   newsdataProvider,

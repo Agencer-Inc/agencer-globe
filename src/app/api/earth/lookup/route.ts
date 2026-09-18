@@ -54,8 +54,11 @@ function shut(flag: string, detail: string) {
   );
 }
 
-function credential(provider: ProbeProvider): string {
+function credential(provider: ProbeProvider): string | Promise<string> {
   if (provider.credentialEnv === null) return '';
+  // One vendor's credential is not in the env: it is a token exchanged for what
+  // IS in the env. See ProbeProvider.credentialExchange.
+  if (provider.credentialExchange) return provider.credentialExchange();
   return process.env[provider.credentialEnv]?.trim() ?? '';
 }
 
@@ -145,10 +148,20 @@ export async function GET() {
       geoTier: p.geoTier,
       precision: p.precision,
       credentialEnv: p.credentialEnv,
-      // A keyless provider is callable, so it reports true rather than
-      // "no key set" — which would read as broken.
-      credentialPresent: p.credentialEnv === null ? true : credential(p) !== '',
+      /* PRESENCE IS AN ENV READ, NEVER THE RESOLVER.
+         credential() now performs ACLED's token exchange, which is a live
+         network call to a vendor. Asking it here would make the one route that
+         exists to be free — "is the news layer going to work?" — dial out to a
+         vendor on every load, and would report "no credential" for an operator
+         whose credentials are fine and whose token endpoint is merely slow.
+         What this can honestly report is whether the variable is set. */
+      credentialPresent: p.credentialEnv === null
+        ? true
+        : (process.env[p.credentialEnv]?.trim() ?? '') !== '',
       keyless: p.credentialEnv === null,
+      /** True when the variable above is exchanged for something else before
+       *  use, so a reader knows presence is necessary but not sufficient. */
+      credentialExchanged: p.credentialExchange !== undefined,
       quota: p.quota,
       capability: p.capability,
     })),

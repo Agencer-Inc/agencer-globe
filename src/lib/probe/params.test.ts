@@ -110,3 +110,44 @@ describe('the normalisers the door and the pane share', () => {
     expect(sinceBucket('2026-09-18T00:00:00Z', NOW)).toBeNull();
   });
 });
+
+/* ── WHICH SOURCE IS PART OF THE QUESTION ──
+   Both front ends used to hardcode gdelt, so there was only ever one answer to
+   key. Now that the panel can pick, "news in Krakow according to GDELT" and
+   "according to worldnews" are two questions with two answers, two costs and
+   two geo tiers — and a key that ignored the provider would redraw one of them
+   under the other's name. The server's own cache key opens with the provider
+   for the same reason; these two must not disagree about when two questions are
+   the same question. */
+describe('the provider is part of the question', () => {
+  const ask = (over: Partial<LayerParams>): LayerParams => ({ ...EMPTY_PARAMS, ...over });
+
+  it('keys two sources for the same place apart', () => {
+    const a = paramsKey(ask({ provider: 'gdelt', place: 'krakow' }));
+    const b = paramsKey(ask({ provider: 'worldnews', place: 'krakow' }));
+    expect(a).not.toBe(b);
+  });
+
+  it('still reads one source asked twice as one question', () => {
+    expect(paramsKey(ask({ provider: 'gdelt', place: 'Krakow' })))
+      .toBe(paramsKey(ask({ provider: 'gdelt', place: 'krakow ' })));
+  });
+
+  it('leads with the provider, so the catalogue default is visible in the key', () => {
+    expect(paramsKey(ask({ place: 'krakow' })).startsWith('-|')).toBe(true);
+    expect(paramsKey(ask({ provider: 'acled', place: 'krakow' })).startsWith('acled|')).toBe(true);
+  });
+
+  /* The route takes ?provider= separately: it selects the adapter rather than
+     describing the question asked of it, and sending it twice would let the two
+     disagree. */
+  it('is not smuggled into the query string as well', () => {
+    expect(paramsQuery(ask({ provider: 'worldnews', place: 'krakow' })))
+      .not.toContain('provider');
+  });
+
+  it('survives a round trip through a query string that carries it', () => {
+    expect(parseParams(new URLSearchParams('provider=acled&place=krakow')).provider).toBe('acled');
+    expect(parseParams(new URLSearchParams('place=krakow')).provider).toBeNull();
+  });
+});

@@ -58,11 +58,12 @@ describe('the shipping provider table', () => {
     expect(new Set(envs).size).toBe(envs.length);
   });
 
-  /* The four that are wired, so a rename or an accidental drop is a named
+  /* Every one that is wired, so a rename or an accidental drop is a named
      failure rather than a layer that quietly stops being offered. */
   it('offers the providers this build ships', () => {
     expect(PROBE_PROVIDERS.map(p => p.id).sort()).toEqual([
-      'acled', 'currents', 'gdelt', 'newscatcher', 'newsdata', 'serper_places', 'worldnews',
+      'acled', 'currents', 'eventregistry', 'gdelt', 'newscatcher', 'newsdata',
+      'serper_places', 'worldnews',
     ]);
   });
 
@@ -74,7 +75,12 @@ describe('the shipping provider table', () => {
     const byBox = PROBE_PROVIDERS.filter(p => p.capability.bbox).map(p => p.id).sort();
     const byCountry = PROBE_PROVIDERS.filter(p => !p.capability.bbox).map(p => p.id).sort();
 
-    expect(byBox).toEqual(['acled', 'gdelt', 'serper_places', 'worldnews']);
+    /* gdelt and eventregistry are in this list for a different reason from the
+       rest: neither vendor takes a box. Both answer globally with POSITIONED
+       rows, and runLookup narrows them after placement — which only a native
+       source may do, since a scoped one would be filtering rows whose positions
+       it invented. */
+    expect(byBox).toEqual(['acled', 'eventregistry', 'gdelt', 'serper_places', 'worldnews']);
     expect(byCountry).toEqual(['currents', 'newscatcher', 'newsdata']);
     for (const p of PROBE_PROVIDERS.filter(p => !p.capability.bbox)) {
       expect(p.capability.country, p.id).toBe(true);

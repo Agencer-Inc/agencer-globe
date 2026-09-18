@@ -288,6 +288,18 @@ describe('acled', () => {
     expect(p.get('country')).toBe('poland');
   });
 
+  /* PIN ACLED-PATH: the base is https://acleddata.com/api/ and the endpoint is
+     appended to it. This built /acled/read, missing the /api segment, and would
+     have 404'd on the first real call with a perfectly good token — a fault
+     that reads as an authentication problem and sends somebody off to check
+     their credentials. It survived because the tests either side of this one
+     assert the query and the header and never once looked at the path. */
+  it('PIN ACLED-PATH: asks /api/acled/read, the documented base URL', () => {
+    const url = new URL(requestAcled(plan(acledProvider), 'k').url);
+    expect(url.pathname).toBe('/api/acled/read');
+    expect(url.host).toBe('acleddata.com');
+  });
+
   /* ACLED's docs type these as decimals, but the legacy API serialised every
      JSON value as a string. A row whose latitude is "50.06" must not become a
      row with no position. */
