@@ -214,6 +214,10 @@ export async function GET() {
     /* Said rather than left to be inferred from a timestamp: a reader deciding
        whether to trust this should not have to do the subtraction. */
     ageMs,
+    /* The pane's OWN stamp, not this server's clock. A caller that demanded a
+       fresh push compares it to decide whether one actually arrived; without it
+       the only way to tell is guessing how long a browser takes. */
+    at: view.at,
     stale: ageMs > VIEW_STALE_MS,
     layersOn: on,
     layers: view.layers,
