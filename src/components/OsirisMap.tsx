@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, useCallback, memo } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import { installTerrainTileProtocol } from '@/lib/terrain-tiles';
 import { armSettledOnce } from '@/lib/map-settled';
+import { flowLog } from '@/lib/flow-log'; // FLOW-LOG (Dec 3 ride, temporary)
 import { createSatelliteLayer, parseColor, type SatPoint } from '@/lib/satellite-layer';
 import { MAP_DEFAULTS, MAP_PALETTE_KEYS, readMapPalette, satColorFor, type MapPalette } from '@/lib/map-palette';
 import { STYLE_EVENT } from '@/lib/style-tokens';
@@ -142,6 +143,14 @@ function popupLabel(props: Record<string, unknown>, spec: PopupSpec): string {
     if (typeof v === 'string' && v.trim() !== '') return v;
   }
   return '';
+}
+
+/* FLOW-LOG (Dec 3 ride, temporary): the camera in one small object. */
+function camOf(map: maplibregl.Map): Record<string, unknown> {
+  try {
+    const c = map.getCenter();
+    return { lat: +c.lat.toFixed(3), lng: +c.lng.toFixed(3), zoom: +map.getZoom().toFixed(2), pitch: +map.getPitch().toFixed(1) };
+  } catch { return {}; }
 }
 
 function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, fitBounds = null, projection = 'globe', terrainEnabled = false, terrainRetry = 0, terrainFocus = 0, onTerrainStatusChange, mapStyle = 'dark', sweepData, scanTargets = [], demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], drawMode = null, onDrawComplete, onDrawProgress, onDrawCancel, drawCommand = null, onMapCenter, route = null, userLocation = null, followUser = false, onFollowInterrupt, navigating = false, aircraftAirports = {}, openFeature = null, onFeatureOpen, onSettled }: OsirisMapProps) {
@@ -335,6 +344,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     if (!map) return;
 
     map.on('load', () => {
+      /* FLOW-LOG */ flowLog('map_load_event', camOf(map));
       mapRef.current = map;
       
       // Theme colors
@@ -841,6 +851,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
 
 
       setMapReady(true);
+      /* FLOW-LOG */ flowLog('map_ready_set', camOf(map));
       // Dev-only handle. The map is otherwise unreachable from the console,
       // which makes interaction bugs guesswork rather than diagnosis.
       if (process.env.NODE_ENV === 'development') (window as any).__osirisMap = map;
@@ -867,6 +878,26 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     map.on('load', reportCamera);
     map.on('moveend', reportCamera);
     map.on('idle', reportCamera);
+    /* FLOW-LOG: every camera move, the first idles, and a 1 s sampler of what
+       the map says about its own loading for the first 60 s. */
+    {
+      let idles = 0;
+      map.on('idle', () => { idles += 1; if (idles <= 10 || idles % 50 === 0) flowLog('map_idle', { n: idles, ...camOf(map) }); });
+      map.on('movestart', (e: any) => flowLog('camera_movestart', { byUser: !!e?.originalEvent, ...camOf(map) }));
+      map.on('moveend', (e: any) => flowLog('camera_moveend', { byUser: !!e?.originalEvent, ...camOf(map) }));
+      map.on('error', (e: any) => flowLog('map_error', { message: String(e?.error?.message ?? e?.error ?? e) }));
+      const born = Date.now();
+      const sampler = setInterval(() => {
+        if (Date.now() - born > 60000) { clearInterval(sampler); return; }
+        try {
+          flowLog('map_sample', {
+            loaded: map.loaded(), styleLoaded: map.isStyleLoaded(), tilesLoaded: map.areTilesLoaded(),
+            moving: map.isMoving(), idlesSoFar: idles, ...camOf(map),
+          });
+        } catch (err) { flowLog('map_sample_failed', { err: String(err) }); }
+      }, 1000);
+      flowLog('map_created', camOf(map));
+    }
     reportCamera();
 
     // ── POPUP HELPER ──
@@ -2307,6 +2338,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     try {
       const projectionChanged = applyMapProjection(map, projection, terrainEnabled);
       const configureSky = projectionChanged || !containerRef.current?.dataset.mapProjection;
+      /* FLOW-LOG */ flowLog('projection_effect', { projection, projectionChanged, configureSky, tiltStarts: projection === 'globe' && configureSky && map.getPitch() < 0.5, ...camOf(map) });
       if (containerRef.current) containerRef.current.dataset.mapProjection = projection;
       if (projection === 'globe') {
         // The overview globe's resting tilt, which used to be the initial
@@ -2331,7 +2363,8 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     }
     // After the first setup has started its tilt, the map's next idle is the
     // globe settled: only then may the parent's held verbs move the camera.
-    armSettledOnce(map, settledArmedRef, onSettled);
+    /* FLOW-LOG */ if (!settledArmedRef.current) flowLog('settle_armed', { hasOnSettled: onSettled !== undefined, ...camOf(map) });
+    armSettledOnce(map, settledArmedRef, onSettled ? () => { /* FLOW-LOG */ flowLog('settle_fired_idle', camOf(map)); onSettled(); } : undefined);
   }, [mapReady, projection, terrainEnabled, onSettled]);
 
   // Terrain loads only at regional zooms; globe overview stays inexpensive.
@@ -2356,6 +2389,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
 
   // Fly-to
   useEffect(() => {
+    if (flyToLocation) /* FLOW-LOG */ flowLog(mapReady && mapRef.current ? 'fly_to_apply' : 'fly_to_waiting_for_map', { ...flyToLocation });
     if (!mapReady || !mapRef.current || !flyToLocation) return;
     /* Absent zoom KEEPS THE CURRENT ONE, which is what the control door has
        always promised its callers (control-door.ts, the fly_to case) and what
@@ -2374,6 +2408,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
      frame correctly without the caller guessing a zoom number. Same call the
      route framing above already makes — one way to fit a box on this map. */
   useEffect(() => {
+    if (fitBounds) /* FLOW-LOG */ flowLog(mapReady && mapRef.current ? 'fit_bounds_apply' : 'fit_bounds_waiting_for_map', { bbox: fitBounds.bbox, padding: fitBounds.padding, maxZoom: fitBounds.maxZoom });
     if (!mapReady || !mapRef.current || !fitBounds) return;
     const [west, south, east, north] = fitBounds.bbox;
     mapRef.current.fitBounds([[west, south], [east, north]], {
