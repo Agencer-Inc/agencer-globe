@@ -15,6 +15,7 @@ import LiveNewsPreviews, { type PreviewFeed } from '@/components/LiveNewsPreview
 import { attachTerrain, type TerrainStatus } from '@/lib/map-terrain';
 
 import { applyMapProjection } from '@/lib/map-projection';
+import { routeTileRequest, tileProxyEnabled } from '@/lib/tile-request';
 import { genericLayers, popupLayers, popupLayerIds } from '@/lib/layers-catalog';
 import {
   paintIds, paintLayerIds, circlePaint, labelLayout, labelPaint, rowsToFeatureCollection,
@@ -291,14 +292,12 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       center: [10, 20] as [number, number], zoom: 1.8, minZoom: 1.5, maxZoom: 18,
       attributionControl: false as const,
       maxPitch: 85,
-      transformRequest: (url: string) => {
-        // Route all CARTO CDN requests through the internal Next.js proxy API
-        if (url.includes('cartocdn.com')) {
-          const baseUrl = typeof window !== 'undefined' ? window.location.origin : '';
-          return { url: `${baseUrl}/api/proxy-tiles?url=${encodeURIComponent(url)}` };
-        }
-        return { url };
-      },
+      // CARTO tiles: the browser fetches them itself unless NEXT_PUBLIC_TILE_PROXY=1
+      // (CARTO refuses the proxy by name; lib/tile-request.ts says why).
+      transformRequest: (url: string) => routeTileRequest(url, {
+        proxy: tileProxyEnabled(process.env.NEXT_PUBLIC_TILE_PROXY),
+        origin: typeof window !== 'undefined' ? window.location.origin : '',
+      }),
     };
 
     // MapLibre asks for a high-performance WebGL2 context and throws outright if it
