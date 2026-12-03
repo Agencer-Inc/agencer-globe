@@ -6,7 +6,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Layers, BarChart3, Newspaper, Search, X, Globe, MapPinned, Route, Radar, Satellite, Moon, ExternalLink, AlertTriangle, Activity, Database, Wifi, Play, Network, Crosshair, Bluetooth, Pentagon, Radio , PenLine, PanelsTopLeft } from 'lucide-react';
 import { type TerrainStatus } from '@/lib/map-terrain';
 import { loadCameraCatalog, mergeCameraCatalog } from '@/lib/camera-catalog';
-import { flowLog } from '@/lib/flow-log'; // FLOW-LOG (Dec 3 ride, temporary)
 import { announceDoorReady, installControlDoor, parseAllowedOrigins, type Command as ControlCommand } from '@/lib/control-door';
 import { type Bbox } from '@/lib/earth/places';
 import { DEFAULT_ACTIVE_LAYERS, genericLayers } from '@/lib/layers-catalog';
@@ -470,7 +469,6 @@ export default function Dashboard() {
      when the door is installed (Dec 3 ride, G1 on a fresh page): the parent
      holds what it sends until it hears this. OsirisMap calls it once. */
   const announceGlobeReady = useCallback(() => {
-    /* FLOW-LOG */ flowLog('page_globe_settled');
     announceDoorReady(window, { allowedOrigins: parseAllowedOrigins(process.env.NEXT_PUBLIC_CONTROL_ORIGINS) });
   }, []);
 

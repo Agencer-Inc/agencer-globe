@@ -50,7 +50,6 @@
 import { lngLatProblems } from './geo';
 import { minPoints, type DrawMode } from './draw';
 import { bboxProblems, type Bbox } from './earth/places';
-import { flowLog } from './flow-log'; // FLOW-LOG (Dec 3 ride, temporary)
 
 /** URL query flag that arms the door. Absent -> no listener is ever installed. */
 export const CONTROL_FLAG = 'control';
@@ -1057,10 +1056,9 @@ export function announceDoorReady(
   win: Window,
   opts: { allowedOrigins: readonly string[]; search?: string },
 ): void {
-  if (!isDoorOpen(opts.search ?? win.location?.search ?? '')) { /* FLOW-LOG */ flowLog('door_ready_skipped', { why: 'door shut' }); return; }
+  if (!isDoorOpen(opts.search ?? win.location?.search ?? '')) return;
   const parent = win.parent as { postMessage?: (data: unknown, origin: string) => void } | null;
-  if (parent === null || parent === undefined || (parent as unknown) === win) { /* FLOW-LOG */ flowLog('door_ready_skipped', { why: 'not framed' }); return; }
-  /* FLOW-LOG */ flowLog('door_ready_sent', { origins: [...opts.allowedOrigins] });
+  if (parent === null || parent === undefined || (parent as unknown) === win) return;
   for (const origin of opts.allowedOrigins) {
     try { parent.postMessage?.({ ...READY_MESSAGE }, origin); } catch { /* parent went away */ }
   }
@@ -1077,7 +1075,7 @@ export function installControlDoor(win: Window, opts: DoorOptions): () => void {
   const flush = () => {
     flushScheduled = false;
     if (stopped) return;
-    for (const command of queue.drain()) { /* FLOW-LOG */ flowLog('door_apply', { ...command }); opts.apply(command); }
+    for (const command of queue.drain()) opts.apply(command);
   };
 
   const reply = (event: MessageEvent, ack: Ack) => {
@@ -1099,13 +1097,6 @@ export function installControlDoor(win: Window, opts: DoorOptions): () => void {
       event.source !== win;
 
     const decision = planVerb(event.data, trusted, opts.readContext());
-    /* FLOW-LOG */ {
-      const d = (event.data ?? {}) as Record<string, unknown>;
-      if (typeof d.verb === 'string' || trusted) flowLog('door_message', {
-        origin: event.origin, trusted, verb: d.verb, id: d.id, outcome: decision.outcome,
-        ...(decision.outcome === 'refuse' ? { refused: (decision.ack as { refused?: string }).refused } : {}),
-      });
-    }
 
     if (decision.outcome === 'ignore') return;
     if (decision.outcome === 'refuse') {
@@ -1131,7 +1122,6 @@ export function installControlDoor(win: Window, opts: DoorOptions): () => void {
   };
 
   win.addEventListener('message', onMessage);
-  /* FLOW-LOG */ flowLog('door_installed', { allowedOrigins: [...opts.allowedOrigins] });
   return () => {
     stopped = true;
     win.removeEventListener('message', onMessage);
