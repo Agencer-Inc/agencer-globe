@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { httpJson } from '@/lib/httpJson';
 import { processSingleton } from '@/lib/process-singleton';
+import { frameBoxFor } from '@/lib/frame-box';
 
 export const maxDuration = 20;
 
@@ -49,6 +50,14 @@ export interface GeoResult {
   /** Only ever 'upstream' here. Present so a consumer can tell it apart from a
    *  box derived downstream, without inspecting the numbers. */
   bboxSource?: 'upstream';
+  /**
+   * The part of the place worth LOOKING at, when that is smaller than `bbox`
+   * (lib/frame-box.ts): the mainland and the islands near it, without the
+   * territories an ocean away. For a camera only. `bbox` stays the whole shape,
+   * because searching an area ("earthquakes in Portugal") must keep the Azores.
+   * Absent when there is nothing to leave out, or no shape to judge.
+   */
+  frameBbox?: [number, number, number, number];
 }
 
 /**
@@ -85,6 +94,8 @@ interface NominatimRow {
   importance?: number;
   /** [south, north, west, east], as strings. Nominatim's own order. */
   boundingbox?: string[];
+  /** The coarse outline asked for with polygon_geojson. Read for frameBbox, never passed on. */
+  geojson?: unknown;
 }
 
 /** Four finite numbers, in range, south below north. Anything else is dropped
@@ -167,6 +178,8 @@ export function normalizeNominatim(r: NominatimRow): GeoResult | null {
   const box = Array.isArray(r.boundingbox)
     ? validBbox([r.boundingbox[2], r.boundingbox[0], r.boundingbox[3], r.boundingbox[1]].map(Number))
     : undefined;
+  const framed = box ? frameBoxFor(r.geojson, { lat, lng }) : undefined;
+  const frame = framed ? validBbox(framed) : undefined;
 
   return {
     name: r.name || parts[0] || 'Unnamed place',
@@ -177,6 +190,7 @@ export function normalizeNominatim(r: NominatimRow): GeoResult | null {
     source: 'nominatim',
     score: typeof r.importance === 'number' ? r.importance : undefined,
     ...(box ? { bbox: box, bboxSource: 'upstream' as const } : {}),
+    ...(frame ? { frameBbox: frame } : {}),
   };
 }
 
@@ -269,7 +283,9 @@ async function searchPhoton(q: string, lat?: number, lng?: number): Promise<GeoR
 }
 
 async function searchNominatim(q: string): Promise<GeoResult[]> {
-  const url = `${NOMINATIM}?q=${encodeURIComponent(q)}&format=json&limit=6&addressdetails=0`;
+  // The outline is only for frameBbox, so it is asked for coarse (about 5 km):
+  // small enough to keep this type-ahead call light.
+  const url = `${NOMINATIM}?q=${encodeURIComponent(q)}&format=json&limit=6&addressdetails=0&polygon_geojson=1&polygon_threshold=0.05`;
   const json = await httpJson<NominatimRow[]>(url, { timeoutMs: NOMINATIM_TIMEOUT_MS });
   return (Array.isArray(json) ? json : []).map(normalizeNominatim).filter((r): r is GeoResult => r !== null);
 }

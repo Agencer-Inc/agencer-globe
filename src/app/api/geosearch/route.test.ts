@@ -375,3 +375,47 @@ describe('what the door remembers', () => {
     expect(httpJsonMock.mock.calls.length, 'a partial answer was cached').toBeGreaterThan(afterPartial);
   });
 });
+
+
+/**
+ * A second box, for the CAMERA (Dec 3 ride: Portugal framed the Azores,
+ * France the planet). `bbox` stays the whole legal shape, because searching an
+ * area ("earthquakes in Portugal") must keep the far parts. `frameBbox` is the
+ * part worth LOOKING at (lib/frame-box.ts), read from a coarse outline Nominatim
+ * sends on request. The outline itself never leaves this route.
+ */
+describe('frameBbox: the box a camera frames', () => {
+  const sq = (w: number, s: number, side: number) => [[
+    [w, s], [w + side, s], [w + side, s + side], [w, s + side], [w, s],
+  ]];
+  const portugal = {
+    display_name: 'Portugal', name: 'Portugal', lat: '39', lon: '-7',
+    class: 'boundary', type: 'administrative', importance: 0.87,
+    boundingbox: ['37', '41', '-28', '-5'],
+    geojson: { type: 'MultiPolygon', coordinates: [sq(-9, 37, 4), sq(-28, 37.5, 1)] },
+  };
+
+  it('frames the mainland while bbox keeps the whole country', () => {
+    const got = normalizeNominatim(portugal);
+    expect(got?.bbox).toEqual([-28, 37, -5, 41]);
+    expect(got?.frameBbox).toEqual([-9, 37, -5, 41]);
+  });
+
+  it('adds no frameBbox when Nominatim sent no shape', () => {
+    const { geojson: _none, ...noShape } = portugal;
+    expect(normalizeNominatim(noShape)?.frameBbox).toBeUndefined();
+  });
+
+  it('asks Nominatim for a coarse outline and answers with the box, not the outline', async () => {
+    answerWith({ features: [] }, [portugal]);
+    const { body } = await call(uniqueQuery('Portugal'));
+
+    const nominatimUrl = String(httpJsonMock.mock.calls.map((c) => c[0]).find((u) => !String(u).includes('photon')));
+    expect(nominatimUrl).toContain('polygon_geojson=1');
+    expect(nominatimUrl).toMatch(/polygon_threshold=0\.\d+/);
+
+    const [first] = body.results as Array<Record<string, unknown>>;
+    expect(first.frameBbox).toEqual([-9, 37, -5, 41]);
+    expect(first).not.toHaveProperty('geojson');
+  });
+});

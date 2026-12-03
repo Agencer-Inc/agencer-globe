@@ -130,3 +130,23 @@ describe('toCandidates ranks and bounds the list', () => {
     expect(toCandidates('nowhere at all', [])).toEqual([]);
   });
 });
+
+
+describe('toCandidate carries the camera box beside the search box', () => {
+  const POLAND: [number, number, number, number] = [14.122929, 49.002046, 24.1458933, 54.8357841];
+
+  it('passes frameBbox through untouched, and bbox stays the published one', () => {
+    const got = toCandidate('Portugal', hit({ bbox: [-28, 37, -5, 41], bboxSource: 'upstream', frameBbox: [-9, 37, -5, 41] }));
+    expect(got?.bbox).toEqual([-28, 37, -5, 41]);
+    expect(got?.frameBbox).toEqual([-9, 37, -5, 41]);
+  });
+
+  it('adds none when the hit has none', () => {
+    expect(toCandidate('Poland', hit({ bbox: POLAND, bboxSource: 'upstream' }))).not.toHaveProperty('frameBbox');
+  });
+
+  it('drops a frameBbox that fails the same check a bbox must pass', () => {
+    const got = toCandidate('x', hit({ bbox: POLAND, bboxSource: 'upstream', frameBbox: [10, 5, 0, 1] }));
+    expect(got).not.toHaveProperty('frameBbox');
+  });
+});

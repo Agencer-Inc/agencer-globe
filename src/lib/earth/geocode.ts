@@ -42,6 +42,8 @@ export interface GeoHit {
   source: 'photon' | 'nominatim';
   bbox?: Bbox;
   bboxSource?: 'upstream';
+  /** The box a camera frames, when smaller than bbox (api/geosearch, lib/frame-box.ts). */
+  frameBbox?: Bbox;
 }
 
 export interface PlaceCandidate {
@@ -54,6 +56,12 @@ export interface PlaceCandidate {
   bbox: Bbox;
   /** Whether the publisher drew this box or this module did. */
   bboxSource: 'upstream' | 'derived';
+  /**
+   * The part worth LOOKING at, when smaller than `bbox`: the mainland and the
+   * islands near it (lib/frame-box.ts). For framing a camera only; `bbox`
+   * stays the area a search covers. Absent when there is nothing to leave out.
+   */
+  frameBbox?: Bbox;
   kind: string;
   resolvedBy: 'photon' | 'nominatim';
   /** The sentence stored with the row, saying what the box is drawn around. */
@@ -139,12 +147,17 @@ export function toCandidate(asked: string, hit: GeoHit): PlaceCandidate | null {
     : `${where}; no box published, so this is a ${radiusKm} km circle around the ` +
       `point ${hit.source} returned for a ${hit.kind}.`;
 
+  // Put through the same check as bbox: a broken camera box is dropped, and
+  // the camera falls back to bbox.
+  const frame = hit.frameBbox && bboxProblems(hit.frameBbox).length === 0 ? hit.frameBbox : undefined;
+
   return {
     key: normalisePlace(asked),
     label: hit.name,
     context: hit.context,
     bbox,
     bboxSource,
+    ...(frame ? { frameBbox: frame } : {}),
     kind: hit.kind,
     resolvedBy: hit.source,
     note,
