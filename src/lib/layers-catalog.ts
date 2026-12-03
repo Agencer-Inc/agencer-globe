@@ -33,15 +33,30 @@
  * not borrow this file's green light.
  *
  * @see source-catalog.ts for the rows this file deliberately does not hold.
+ * @see layer-paint.ts for the generic drawing path a row can opt into.
  */
+
+import { isGenericLayer, paintIds, type PaintSpec } from './layer-paint';
+import { popupSpecProblems } from './layer-popup';
 
 /**
  * Every layer the app has, with the default it boots with.
  *
  * Written for page.tsx, which is the only consumer that needs the boolean
  * values; everything else here wants the keys (Law 6: name the consumer a
- * default was written for, at the definition site). Most layers default OFF so
- * the initial load stays fast.
+ * default was written for, at the definition site).
+ *
+ * EVERY DATA LAYER BOOTS OFF, and that is the surface's whole posture rather
+ * than a loading optimisation. Eleven used to be on — maritime, cctv and its
+ * previews, live news, earthquakes, global incidents, cables and the three sdk
+ * meshes — so the page opened as a wall of markers and the first answer
+ * performed on it arrived buried under ten things nobody asked for. A clean
+ * globe is the honest starting state: the brain turns on what the question
+ * needs, and a person turns on whatever they like from the panel.
+ *
+ * `day_night` is the one exception and it is not an oversight. It is shading,
+ * not data — the same reason control-door.ts exempts it from `only` — so it is
+ * part of how the earth LOOKS rather than something drawn on top of it.
  *
  * Deliberately NOT `as const`: page.tsx flips these at runtime, and literal
  * `false` types would reject `true`. The inferred type is the same one the
@@ -53,7 +68,7 @@ export const DEFAULT_ACTIVE_LAYERS = {
   private: false,
   jets: false,
   military: false,
-  maritime: true,
+  maritime: false,
   satellites: false,
   sat_comms: false,
   sat_military: false,
@@ -61,22 +76,26 @@ export const DEFAULT_ACTIVE_LAYERS = {
   sat_earth: false,
   sat_science: false,
   balloons: false,
-  cctv: true,
+  cctv: false,
   /* The live preview tiles over the camera dots — see CctvPreviews. */
-  cctv_previews: true,
-  live_news: true,
-  earthquakes: true,
+  cctv_previews: false,
+  live_news: false,
+  earthquakes: false,
   fires: false,
   weather: false,
   radiation: false,
   infrastructure: false,
-  global_incidents: true,
+  /* Graduated from source-catalog.ts, which is where a source waits until
+     something fetches it. Off by default: it is a 12MB once-a-day dataset and
+     nothing about the first paint needs it. */
+  power_plants: false,
+  global_incidents: false,
   war_alerts: false,
   day_night: true,
-  cables: true,
-  sdk_sea: true,
-  sdk_air: true,
-  sdk_naval: true,
+  cables: false,
+  sdk_sea: false,
+  sdk_air: false,
+  sdk_naval: false,
   terrain_3d: false,
   terrain_elevation: false,
   malware: false,
@@ -84,6 +103,8 @@ export const DEFAULT_ACTIVE_LAYERS = {
   gdelt_events: false,
   cf_outages: false,
   cf_attacks: false,
+  news_probe: false,
+  nasa_events: false,
 };
 
 /** Every layer id the door accepts. Drift here fails the build, not a review. */
@@ -113,6 +134,8 @@ export const LAYER_IDS = Object.keys(DEFAULT_ACTIVE_LAYERS) as LayerId[];
  */
 export type SourceStatus = 'live' | 'dead' | 'render_only' | 'unsourced' | 'catalogued';
 
+export type { PaintSpec };
+
 export interface CatalogRow {
   /** Stable snake_case. For osiris rows this is the door key, verbatim. */
   id: string;
@@ -141,6 +164,127 @@ export interface OsirisRow extends CatalogRow {
   kind: 'osiris';
   id: LayerId;
   doorKey: LayerId;
+  /**
+   * The app route this layer's rows come from, when the generic path fetches
+   * it. Absent means page.tsx still fetches it in its own hand-written branch.
+   */
+  appRoute?: string;
+  /**
+   * How the layer is drawn, when the generic path draws it. Absent means
+   * OsirisMap still hand-writes its paint, and PAINT_EXEMPT below must say why.
+   */
+  paint?: PaintSpec;
+  /**
+   * The on-demand provider behind this layer, when it has one.
+   *
+   * Presence makes the row PARAMETERISED: it is not fetched when the layer is
+   * switched on, only when it has been given a place to ask about, and its
+   * appRoute is called with those parameters on the query string. An
+   * unparameterised generic row is untouched by any of this and still fetches
+   * exactly once, as it always did.
+   *
+   * A parameterised row toggled on with no parameters draws nothing and costs
+   * nothing, which is what makes it safe to leave switched on.
+   */
+  probe?: { provider: string };
+}
+
+/**
+ * Live layers that the generic paint path does NOT draw, and the reason.
+ *
+ * The generic path was built alongside the hand-wired one rather than instead
+ * of it: a big-bang rewrite of a 2,805-line renderer is how globe work stops
+ * shipping. So every live layer is either generic or named here, and
+ * genericPaintProblems() below asserts exactly that — which makes "what is
+ * still hand-wired" a test output rather than something a person counts by
+ * hand, and makes each migration a deletion from this map.
+ */
+export const PAINT_EXEMPT: Readonly<Record<string, string>> = {
+  flights: 'Hand-wired: decimated per zoom and split across four aircraft layers that share one fetch.',
+  private: 'Hand-wired: a slice of the shared aircraft fetch, not a source of its own.',
+  jets: 'Hand-wired: a slice of the shared aircraft fetch, not a source of its own.',
+  military: 'Hand-wired: a slice of the shared aircraft fetch, not a source of its own.',
+  maritime: 'Hand-wired: vessel icons are rotated by heading, which the generic circle paint cannot express.',
+  satellites: 'Hand-wired: drawn by a custom WebGL layer at true orbital altitude, not as circles.',
+  sat_comms: 'Hand-wired: a filtered slice of the satellite WebGL layer.',
+  sat_military: 'Hand-wired: a filtered slice of the satellite WebGL layer.',
+  sat_navigation: 'Hand-wired: a filtered slice of the satellite WebGL layer.',
+  sat_earth: 'Hand-wired: a filtered slice of the satellite WebGL layer.',
+  sat_science: 'Hand-wired: a filtered slice of the satellite WebGL layer.',
+  cctv: 'Hand-wired: three stacked layers (glow, dot, label) plus the preview tiles that read the same source.',
+  earthquakes: 'Hand-wired: radius and colour both interpolate on magnitude, and the label is a built string.',
+  fires: 'Hand-wired: drawn as a blurred heat circle rather than a discrete marker.',
+  weather: 'Hand-wired: severity drives a match expression across several event types.',
+  global_incidents: 'Hand-wired: shares its source with the severity-coloured incident labels.',
+  terrain_elevation: 'Hand-wired: a raster DEM source, not a point layer at all.',
+  malware: 'Hand-wired: drawn as arcs between two points rather than as points.',
+  cyber_attacks: 'Hand-wired: drawn as animated arcs between two points rather than as points.',
+  /* CORRECTED, and the correction is not what it first looked like.
+     This said "shares the incident source and its severity colouring", which
+     describes global_incidents, not this row: gdelt_events has its own route
+     (api/gdelt-events), its own map source, and its own click popup
+     (OsirisMap.tsx:1149).
+     The honest reason is weaker than a limitation. Its paint is a `match` on
+     `quad` and a size interpolation on `articles` (OsirisMap.tsx:515-524), and
+     the generic path expresses BOTH — PaintColor's field/match/fallback and
+     sizeBy respectively. So nothing stops this migrating; it simply has not
+     been done. Recorded as an unmigrated row rather than dressed up as
+     something the generic path cannot draw. */
+  gdelt_events: 'Not yet migrated: its match-on-quad colouring and size-by-articles are both expressible generically, so this exemption is a task outstanding rather than a limitation.',
+  cf_outages: 'Hand-wired: country polygons shaded by outage severity, not points.',
+  cf_attacks: 'Hand-wired: country polygons shaded by attack volume, not points.',
+};
+
+/**
+ * Live layers that neither carry a paint spec nor say why they do not.
+ *
+ * A validator in words, pinned like every other one here (Law 31). A layer that
+ * is silently neither is a layer nobody decided about.
+ */
+/** The rows the generic path fetches and draws. */
+export function genericLayers(rows: readonly OsirisRow[] = OSIRIS_LAYERS) {
+  return rows.filter(isGenericLayer);
+}
+
+/** The rows the generic path draws AND opens a popup for. */
+export function popupLayers(rows: readonly OsirisRow[] = OSIRIS_LAYERS) {
+  return genericLayers(rows).filter(row => row.paint.popup !== undefined);
+}
+
+/**
+ * The circle layer ids a click handler should listen on.
+ *
+ * Derived from the catalogue rather than typed out, so a row that gains a popup
+ * gains its click handler with it. OsirisMap registers against this list once
+ * and never per row: maplibre takes an array of ids, and a listener added
+ * inside the generic paint effect would be re-added on every data refresh.
+ */
+export function popupLayerIds(rows: readonly OsirisRow[] = OSIRIS_LAYERS): string[] {
+  return popupLayers(rows).map(row => paintIds(row.id).circle);
+}
+
+export function genericPaintProblems(rows: readonly OsirisRow[] = OSIRIS_LAYERS): string[] {
+  const problems: string[] = [];
+  for (const row of rows) {
+    if (row.status !== 'live') continue;
+    const generic = row.paint !== undefined;
+    const exempt = Object.hasOwn(PAINT_EXEMPT, row.id);
+    if (!generic && !exempt) {
+      problems.push(`${row.id} is live with no paint spec and no entry in PAINT_EXEMPT saying why`);
+    }
+    if (generic && exempt) {
+      problems.push(`${row.id} has a paint spec AND an exemption; delete the exemption, it has migrated`);
+    }
+  }
+  for (const id of Object.keys(PAINT_EXEMPT)) {
+    if (!rows.some(row => row.id === id)) {
+      problems.push(`PAINT_EXEMPT names ${id}, which is not a catalogue row`);
+    }
+  }
+  for (const row of genericLayers(rows)) {
+    if (row.paint.popup) problems.push(...popupSpecProblems(row.paint.popup, row.id));
+  }
+  return problems;
 }
 
 /**
@@ -372,6 +516,83 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
     sourceUrl: null,
   },
   {
+    /**
+     * PROTOTYPE ROW. THE LICENCE HAS NOT BEEN READ.
+     *
+     * The licence text below is carried VERBATIM from the row this graduated
+     * from (source-catalog.ts), unchanged, and it still says NOT READ — because
+     * it still has not been. This row is live so the fetcher can run and the
+     * thing can be seen working; that is a prototyping decision taken
+     * deliberately and recorded here rather than laundered into a green field.
+     *
+     * The query door reads licence verbatim onto every answer (query.ts:31-33),
+     * so every consumer of this layer is told, in the answer itself, that the
+     * terms are unread. Nothing about this row should ship to anyone outside
+     * this prototype until 313-24 reads the publisher's terms and replaces the
+     * sentence below with what they actually say.
+     *
+     * WHAT IS ACTUALLY FETCHED. The WRI Global Power Plant Database, which the
+     * original row already named as the fallback. GEM publishes its integrated
+     * tracker as a spreadsheet release rather than anything a fetcher can pull,
+     * so it is not reachable on a cadence at all; source and sourceUrl name the
+     * dataset really being read, because those two fields are also carried
+     * verbatim onto answers and a row naming GEM while serving WRI would
+     * misattribute every plant on the map.
+     */
+    id: 'power_plants', kind: 'osiris', doorKey: 'power_plants', status: 'live',
+    /**
+     * THE FIRST LAYER ON THE GENERIC PAINT PATH. It has no hand-written branch
+     * in page.tsx and no hand-written addLayer in OsirisMap: the two fields
+     * below are the whole of its wiring, which is the property the generic path
+     * exists to buy.
+     */
+    appRoute: '/api/power-plants',
+    paint: {
+      dataKey: 'power_plants',
+      rowsKey: 'plants',
+      // Colour by fuel, which is also the EarthItem `kind` the filter matches
+      // on, so what the eye groups and what a query selects are the same thing.
+      color: {
+        field: 'fuel',
+        match: {
+          coal: '#D32F2F', gas: '#E65100', oil: '#8D6E63', nuclear: '#F9A825',
+          hydro: '#29B6F6', wind: '#00E676', solar: '#FFD700', biomass: '#8BC34A',
+          geothermal: '#AB47BC', waste: '#78909C', storage: '#26A69A',
+        },
+        fallback: '#9E9E9E',
+      },
+      // Capacity spans five orders of magnitude, so the stops are picked to
+      // separate a village diesel set from Belchatow rather than to be linear.
+      sizeBy: { field: 'capacityMw', stops: [[0, 2], [100, 4], [1000, 7], [5000, 12]] },
+      radius: [[1, 2], [5, 4], [10, 7]],
+      label: { field: 'name', minZoom: 7 },
+      strokeColor: '#000000',
+      opacity: 0.85,
+      /**
+       * THE FIRST POPUP ON THE GENERIC PATH, and deliberately one without a
+       * link: WRI publishes a row per plant, not a page per plant, so there is
+       * nothing to click through TO. Declaring `urlField` against a field that
+       * does not exist would render an empty anchor and teach the next row's
+       * author that a dead link is what a popup looks like.
+       */
+      popup: {
+        titleField: 'name',
+        fields: [
+          ['Fuel', 'fuel'],
+          ['Capacity', 'capacityMw'],
+          ['Country', 'country'],
+          ['Operator', 'owner'],
+          ['Commissioned', 'commissioningYear'],
+        ],
+      },
+    },
+    words: 'Electricity generating stations worldwide, with their fuel type and capacity.',
+    source: 'The World Resources Institute Global Power Plant Database, read as the published CSV. This is the fallback the 313-22 row already named. The Global Energy Monitor integrated power tracker remains the preferred upstream, but it publishes spreadsheet releases rather than a fetchable feed.',
+    cadence: 'The published database is a versioned release, not a feed. This server re-reads it once a day, which is far more often than it changes.',
+    licence: 'NOT READ. GEM states its terms on its own site and they must be read before any of this data lands; that is row 313-24 and it has not happened. The WRI fallback is published separately with its own terms, also unread here.',
+    sourceUrl: 'https://raw.githubusercontent.com/wri/global-power-plant-database/master/output_database/global_power_plant_database.csv',
+  },
+  {
     id: 'global_incidents', kind: 'osiris', doorKey: 'global_incidents', status: 'live',
     words: 'Disaster alerts worldwide, despite the route that serves them being called gdelt.',
     source: 'The GDACS disaster RSS feed (api/gdelt/route.ts:29). NOTE: the route name is misleading and api/gdelt-events/route.ts:11 says so out loud. This is the FIRST of two consumers of the same GDACS URL; the weather layer fetches it again at api/weather/route.ts:159.',
@@ -461,6 +682,118 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
     source: 'The GDELT 2.0 fifteen-minute events export, free and without auth (api/gdelt-events/route.ts:7). This is the layer actually backed by GDELT, unlike global_incidents.',
     cadence: 'Read once when the layer opens, capped at 600 events. GDELT itself publishes every 15 minutes.',
     licence: LICENCE_NOT_READ, sourceUrl: 'https://www.gdeltproject.org/',
+  },
+  {
+    /**
+     * THE FIRST PARAMETERISED LAYER. It is not fetched when it is switched on;
+     * it is fetched when it is given somewhere to ask about, and it is refetched
+     * when that changes. Switched on with no place it draws nothing, costs
+     * nothing, and says so in the panel.
+     *
+     * WHY IT CARRIES NO LICENCE OF ITS OWN. Every other row names one upstream
+     * and quotes its terms. This one is a window onto whichever provider the
+     * asker names, and those have different terms from each other — so stating
+     * a single licence here would be stating it wrongly for every provider but
+     * one. The answer carries its provider's licence verbatim instead
+     * (probe/lookup.ts provenanceFor), and the popup prints that, so the terms
+     * still reach the reader; they just arrive per answer rather than per row.
+     */
+    id: 'news_probe', kind: 'osiris', doorKey: 'news_probe', status: 'live',
+    appRoute: '/api/probe/layer',
+    probe: { provider: 'gdelt' },
+    paint: {
+      dataKey: 'news_probe',
+      rowsKey: 'items',
+      // Coloured by how much the position can be believed, so the map itself
+      // shows the difference rather than burying it in a property. A point is a
+      // place; a country centroid is an argument; an area marker is a summary.
+      color: {
+        field: 'geoPrecision',
+        match: {
+          point: '#00E5FF',
+          locality: '#4DD0E1',
+          region: '#FFB300',
+          country: '#FF8A65',
+          scope: '#B39DDB',
+        },
+        fallback: '#9E9E9E',
+      },
+      radius: [[1, 3], [5, 5], [10, 8]],
+      opacity: 0.85,
+      strokeColor: '#000000',
+      label: { field: 'label', minZoom: 6 },
+      popup: {
+        titleField: 'label',
+        urlField: 'url',
+        sourceField: 'publisher',
+        // GDELT's export names no publisher, so without this every one of its
+        // pins wore this row's `source` sentence as its byline.
+        sourceFallbackField: 'provider',
+        timeField: 'at',
+        // Present only on an aggregate marker from a scoped provider; a normal
+        // row has no `stories` property and the list simply does not render.
+        listField: 'stories',
+        fields: [
+          ['Precision', 'geoPrecision'],
+          ['Source', 'provider'],
+          ['Country', 'country'],
+        ],
+      },
+    },
+    words: 'News and world events for a place you name, fetched when you ask rather than polled.',
+    source: 'Varies by provider: this layer is a window onto whichever on-demand source the asker names, and each answer carries that source and its licence verbatim.',
+    cadence: 'Nothing is polled. One fetch when the layer is given a place, and another when that place or topic changes.',
+    licence: 'Varies by provider and is carried on each answer rather than stated here, because this row has more than one upstream and they do not share terms.',
+    sourceUrl: 'https://www.gdeltproject.org/',
+  },
+  {
+    id: 'nasa_events', kind: 'osiris', doorKey: 'nasa_events', status: 'live',
+    appRoute: '/api/nasa-events',
+    paint: {
+      dataKey: 'nasa_events',
+      rowsKey: 'events',
+      // By category, because that is the only thing that distinguishes one of
+      // these pins from another at a glance, and the categories are few and
+      // fixed. Anything EONET adds later falls to the neutral colour rather
+      // than borrowing a meaning that belongs to something else.
+      color: {
+        field: 'category',
+        match: {
+          Wildfires: '#FF6D00',
+          Volcanoes: '#D50000',
+          'Severe Storms': '#40C4FF',
+          'Sea and Lake Ice': '#B3E5FC',
+          Floods: '#2979FF',
+          Landslides: '#8D6E63',
+          'Dust and Haze': '#BCAAA4',
+          Drought: '#FFD54F',
+          Snow: '#E1F5FE',
+          'Temperature Extremes': '#FF8A65',
+          Manmade: '#9E9E9E',
+          'Water Color': '#26A69A',
+          Earthquakes: '#FFAB00',
+        },
+        fallback: '#9E9E9E',
+      },
+      radius: [[1, 3], [5, 5], [10, 8]],
+      opacity: 0.85,
+      strokeColor: '#000000',
+      label: { field: 'title', minZoom: 6 },
+      popup: {
+        titleField: 'title',
+        urlField: 'url',
+        sourceField: 'source',
+        timeField: 'at',
+        fields: [
+          ['Category', 'category'],
+          ['Magnitude', 'magnitude'],
+        ],
+      },
+    },
+    words: 'Named natural events from NASA EONET — each with the publisher\'s own coordinate and the incident record behind it.',
+    source: 'NASA Earth Observatory Natural Event Tracker v3, keyless (api/nasa-events/route.ts). OVERLAPS TWO EXISTING LAYERS AND THE OVERLAP IS REAL: api/fires already reads EONET for volcanoes and NASA FIRMS for hotspots, and api/earthquakes reads USGS. A FIRMS hotspot is a pixel that was hot on a satellite pass; an EONET wildfire is a named incident with an incident-management record, which is a different row answering a different question.',
+    cadence: 'Read once when the layer opens, capped at 500 open events, cached ten minutes. EONET itself updates continuously as its sources report.',
+    licence: LICENCE_NOT_READ, sourceUrl: 'https://eonet.gsfc.nasa.gov/',
   },
   {
     id: 'cf_outages', kind: 'osiris', doorKey: 'cf_outages', status: 'live',

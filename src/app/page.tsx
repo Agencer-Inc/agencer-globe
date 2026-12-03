@@ -3,11 +3,16 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import dynamic from 'next/dynamic';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Layers, BarChart3, Newspaper, Search, X, Globe, MapPinned, Route, Radar, Satellite, Moon, ExternalLink, AlertTriangle, Activity, Database, Wifi, Play, Network, Crosshair, Bluetooth, Pentagon, Radio , PenLine, ShoppingBag } from 'lucide-react';
+import { Layers, BarChart3, Newspaper, Search, X, Globe, MapPinned, Route, Radar, Satellite, Moon, ExternalLink, AlertTriangle, Activity, Database, Wifi, Play, Network, Crosshair, Bluetooth, Pentagon, Radio , PenLine, PanelsTopLeft } from 'lucide-react';
 import { type TerrainStatus } from '@/lib/map-terrain';
 import { loadCameraCatalog, mergeCameraCatalog } from '@/lib/camera-catalog';
-import { installControlDoor, parseAllowedOrigins, type Command as ControlCommand } from '@/lib/control-door';
-import { DEFAULT_ACTIVE_LAYERS } from '@/lib/layers-catalog';
+import { announceDoorReady, installControlDoor, parseAllowedOrigins, type Command as ControlCommand } from '@/lib/control-door';
+import { type Bbox } from '@/lib/earth/places';
+import { DEFAULT_ACTIVE_LAYERS, genericLayers } from '@/lib/layers-catalog';
+import { buildPaneReport } from '@/lib/pane-state';
+import {
+  EMPTY_PARAMS, hasScope, paramsKey, paramsQuery, type LayerParams, type ProbeSourceStatus,
+} from '@/lib/probe/params';
 import IntelFeed from '@/components/IntelFeed';
 import MarketsPanel from '@/components/MarketsPanel';
 import ScmPanel from '@/components/ScmPanel';
@@ -37,11 +42,10 @@ const DrawHud = dynamic(() => import('@/components/DrawHud'), { ssr: false });
 // The measurement helpers are pure functions — importing them directly keeps
 // them out of the lazy chunk, so a finished polygon can be measured whether or
 // not the toolbar has loaded yet.
-import { toShape, queryRing, type DrawMode, type DrawnShape, type DrawProgress, type DrawResult } from '@/lib/draw';
+import { toShape, toDrawResult, queryRing, type DrawMode, type DrawnShape, type DrawProgress, type DrawResult } from '@/lib/draw';
 import { selectInPolygon } from '@/lib/aoi';
 import { diffSweep, appendEvents, type WatchBaseline, type WatchEvent } from '@/lib/watch';
 import { STORAGE_KEY, serializeShapes, deserializeShapes, shapesToGeoJSON, downloadFile } from '@/lib/aoi-export';
-const TokenPanel = dynamic(() => import('@/components/TokenPanel'));
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(false);
   useEffect(() => {
@@ -141,20 +145,41 @@ export default function Dashboard() {
   const data = dataRef.current;
 
   const [backendStatus, setBackendStatus] = useState<'connecting' | 'connected' | 'error'>('connecting');
-  const [mapView, setMapView] = useState({ zoom: 2.5, latitude: 20 });
+  const [mapView, setMapView] = useState({ zoom: 1.8, latitude: 20 });
   const [flyToLocation, setFlyToLocation] = useState<{ lat: number; lng: number; zoom?: number; ts: number } | null>(null);
+  /* A box, not a point. `ts` for the same reason flyToLocation carries one:
+     asking for the SAME frame twice must move the camera twice, and without a
+     changing field the effect below would see an identical object and skip. */
+  const [fitBounds, setFitBounds] = useState<{ bbox: Bbox; padding: number; maxZoom: number; ts: number } | null>(null);
   const [globalStats, setGlobalStats] = useState<any>(null);
   const mouseCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
   const coordsDisplayRef = useRef<HTMLDivElement>(null);
   const [locationLabel, setLocationLabel] = useState('');
   const [regionDossier, setRegionDossier] = useState<any>(null);
   const [dossierLoading, setDossierLoading] = useState(false);
-  const [showSplash, setShowSplash] = useState(true);
-  const autoLocateCancelled = useRef(false);
 
   const [activeCamera, setActiveCamera] = useState<any>(null);
   const [spaceWeather, setSpaceWeather] = useState<any>(null);
-  const [showLayers, setShowLayers] = useState(true);
+  /* ── THE CHROME SWITCH ──
+     One boolean that governs EVERY overlay on this page at once, and it starts
+     DOWN. This page is no longer a dashboard a person reads; it is a surface an
+     answer is performed on, and a single power station framed under eleven live
+     layers and twenty panels is not an answer, it is a haystack.
+
+     Default-deny, and that is the whole design. The switch is NOT a list of
+     panels to hide — it is an attribute on <main> below that globals.css turns
+     into "hide every direct child that is not marked keep". A panel added to
+     this file next month is therefore hidden by a rule nobody had to remember to
+     update, which is the opposite of what a list would give.
+
+     What it does NOT do is unmount anything. The panels stay mounted and keep
+     polling: this is visual declutter, and a panel that unmounts loses its state
+     and re-fetches on every reveal. Quieting the pollers is its own row.
+
+     The per-panel booleans below (showMarkets, showIntel, …) are untouched and
+     still mean what they meant — which of the panels is open WHEN the chrome is
+     up. Two levels, and they do not collide. */
+  const [chromeVisible, setChromeVisible] = useState(false);
   const [showMarkets, setShowMarkets] = useState(false);
   const [showAlerts, setShowAlerts] = useState(false);
   const [showSpaceCam, setShowSpaceCam] = useState(false);
@@ -299,6 +324,39 @@ export default function Dashboard() {
      writing, and the spread means a future one that forgets cannot corrupt the
      module const for the next mount. */
   const [activeLayers, setActiveLayers] = useState({ ...DEFAULT_ACTIVE_LAYERS });
+  /* Bumped by the report_state verb. A reader that DEMANDS a fresh report gets
+     one by making this effect run again, rather than by a second code path that
+     builds the body differently and could drift from the one above. */
+  const [reportNonce, setReportNonce] = useState(0);
+  const [openFeature, setOpenFeature] = useState<{ layer: string; id: string; ts: number } | null>(null);
+  const [selectedFeature, setSelectedFeature] = useState<
+    { layer: string; id: string; label: string; lat: number; lng: number } | null
+  >(null);
+  /* What a PARAMETERISED layer has been asked about, kept separate from
+     activeLayers on purpose. activeLayers is a boolean per key and IS the
+     control door's runtime vocabulary — the door validates against its keys, so
+     growing its values into objects would change what a layer id means. A
+     parameterised row's on/off still lives there; only its question lives here. */
+  const [layerParams, setLayerParams] = useState<Record<string, LayerParams>>({});
+
+  /* Which SOURCES a parameterised layer is currently pulling from, per layer:
+     { news_probe: ['gdelt', 'eventregistry'] }.
+     Empty by default and deliberately so — every one of these is metered, and a
+     news layer that started by dialling eight vendors would spend a day's
+     allowance on eight of them before anyone had seen a single pin. */
+  const [probeSources, setProbeSources] = useState<Record<string, string[]>>({});
+
+  /* WHAT EACH SOURCE ACTUALLY SAID, shown on its own row in the panel.
+     A source that refuses is the most useful thing to be able to see: the whole
+     reason to switch these on one at a time is to find out which of them
+     answers, and a refusal that only reaches the browser console is a test with
+     no result. The door answers `{ ok: false, refusal, detail }` with a real
+     status, and every word of that is worth more than an empty layer. */
+  const [probeStatus, setProbeStatus] = useState<Record<string, Record<string, ProbeSourceStatus>>>({});
+
+  const setSourceStatus = useCallback((layerId: string, provider: string, status: ProbeSourceStatus) => {
+    setProbeStatus(prev => ({ ...prev, [layerId]: { ...(prev[layerId] ?? {}), [provider]: status } }));
+  }, []);
   // Server-side capability flags — gate layers that need credentials.
   const selectFlatMap = () => {
     setActiveLayers(prev => ({ ...prev, terrain_elevation: false, terrain_3d: false }));
@@ -315,18 +373,29 @@ export default function Dashboard() {
   const [liveFeedName, setLiveFeedName] = useState('');
   const [liveFeedEmbedAllowed, setLiveFeedEmbedAllowed] = useState(true);
 
-  // Splash screen
+  /* The switch has to be stamped on <body> too, not only on <main>.
+     Six panels createPortal their full-screen selves to document.body, which
+     moves them OUT of <main> — so the rule scoped to <main>'s children cannot
+     reach them, and a panel opened full-screen would survive the chrome going
+     down. globals.css carries the matching body rule. */
   useEffect(() => {
-    const splashTimer = setTimeout(() => setShowSplash(false), 2500);
-    return () => clearTimeout(splashTimer);
-  }, []);
+    if (typeof document === 'undefined') return;
+    document.body.dataset.chrome = chromeVisible ? 'shown' : 'hidden';
+  }, [chromeVisible]);
 
-  // On mount: geolocate by IP and fly to user's city (after splash/map init)
+  // On mount: geolocate by IP and fly to user's city (after map init)
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
     // Restore active layers from URL if present
     const p = new URLSearchParams(window.location.search);
+    /* The chrome is the one piece of view state a reload must not silently
+       reverse: a person who opened the panels and hit F5 asked for them. Read
+       as a TRUTHY value rather than presence, for the reason the control flag's
+       own comment records (control-door.ts:172-200) — `?chrome=0` has to mean
+       off, or the only way back to a clean page is editing the address bar. */
+    const chrome = p.get('chrome');
+    if (chrome !== null) setChromeVisible(chrome !== '' && chrome !== '0' && chrome !== 'false');
     const layers = p.get('layers');
     if (layers) {
       const active = layers.split(',');
@@ -344,30 +413,16 @@ export default function Dashboard() {
       .then(p => { if (p) setCapabilities(c => ({ ...c, cloudflare: !!p.configured })); })
       .catch(() => { /* leave the layer hidden */ });
 
-    // Once the user interacts, a late IP-location response must not steal the
-    // camera back. The request is also cancelled when this page unmounts.
-    const geoController = new AbortController();
-    const cancelAutoLocate = () => { autoLocateCancelled.current = true; };
-    window.addEventListener('pointerdown', cancelAutoLocate, { once: true });
-    window.addEventListener('keydown', cancelAutoLocate, { once: true });
-    const geoTimer = setTimeout(() => {
-      if (autoLocateCancelled.current) return;
-      fetch('/api/geo', { signal: geoController.signal })
-        .then(r => r.json())
-        .then(geo => {
-          if (!autoLocateCancelled.current && !geoController.signal.aborted && geo.status === 'success' &&
-              Number.isFinite(geo.lat) && Number.isFinite(geo.lon) && Math.abs(geo.lat) <= 90 && Math.abs(geo.lon) <= 180) {
-            setFlyToLocation({ lat: geo.lat, lng: geo.lon, zoom: 8, ts: Date.now() });
-          }
-        })
-        .catch(() => { /* silent — keep default global view */ });
-    }, 3000);
+    /* THE IP AUTOLOCATE IS GONE, and it was three seconds of theatre with a
+       cost. It fetched /api/geo and flew the camera to the viewer's own city at
+       zoom 8 — so the page opened on a globe and then, unprompted, became a
+       street map of wherever the network said you were. Both consumers now want
+       the opposite: the embedded surface is steered by the brain, and the
+       standalone one opens on a whole earth.
 
-    return () => {
-      clearTimeout(geoTimer); geoController.abort();
-      window.removeEventListener('pointerdown', cancelAutoLocate);
-      window.removeEventListener('keydown', cancelAutoLocate);
-    };
+       It also took the camera away from a verb that had just moved it, which is
+       why fly_to, fit_bounds and open_camera each had to cancel it by hand.
+       That cancellation flag goes with it. */
   }, []);
 
   // URL state: persist active layers only (lat/lon comes from IP geolocation on each load)
@@ -383,9 +438,15 @@ export default function Dashboard() {
          layers verb, and the door came back disarmed on the next load. */
       const params = new URLSearchParams(window.location.search);
       params.set('layers', active);
+      /* Written only once it is UP. The clean page is the default, so spelling
+         it out in the address bar every load would make every shared link carry
+         a parameter that means "the default", and the first person to trim the
+         query would change nothing — which is the definition of noise. */
+      if (chromeVisible) params.set('chrome', '1');
+      else params.delete('chrome');
       window.history.replaceState(null, '', `${window.location.pathname}?${params}`);
     }, 1500);
-  }, [activeLayers]);
+  }, [activeLayers, chromeVisible]);
 
   /* ── REMOTE-CONTROL DOOR ──
      Lets a parent web app drive this page by postMessage, without a reload.
@@ -404,6 +465,13 @@ export default function Dashboard() {
      "not here yet", not "does not exist". */
   const camerasSettled = useRef(false);
 
+  /* The globe is ready for the parent's verbs once the map has settled, not
+     when the door is installed (Dec 3 ride, G1 on a fresh page): the parent
+     holds what it sends until it hears this. OsirisMap calls it once. */
+  const announceGlobeReady = useCallback(() => {
+    announceDoorReady(window, { allowedOrigins: parseAllowedOrigins(process.env.NEXT_PUBLIC_CONTROL_ORIGINS) });
+  }, []);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     return installControlDoor(window, {
@@ -412,6 +480,9 @@ export default function Dashboard() {
         const cameras = dataRef.current?.cameras as Array<{ id: string | number }> | undefined;
         return {
           knownLayerIds: Object.keys(doorState.current.activeLayers),
+          /* Derived from the catalogue, not typed out, so a row that gains a
+             `probe` becomes addressable by the door with it. */
+          parameterisedLayerIds: genericLayers().filter(r => r.probe).map(r => r.id),
           capabilities: doorState.current.capabilities,
           /* null until the catalogue has actually SETTLED, not merely until the
              first batch lands. It arrives region by region, so a partial list
@@ -433,12 +504,18 @@ export default function Dashboard() {
             });
             break;
           case 'fly_to':
-            /* A parent driving the globe never produces the pointerdown or
-               keydown that cancels the 3s IP autolocate (:378-379), so without
-               this every embedded session has its camera yanked back to the
-               viewer's own city three seconds in. */
-            autoLocateCancelled.current = true;
             setFlyToLocation({ lat: command.lat, lng: command.lng, zoom: command.zoom, ts: Date.now() });
+            break;
+          case 'fit_bounds':
+            setFitBounds({ bbox: command.bbox, padding: command.padding, maxZoom: command.maxZoom, ts: Date.now() });
+            break;
+          case 'set_basemap':
+            // The same setter the MAP / SAT buttons call (:1259-1260), so a
+            // brain-driven change and a hand-driven one are one path.
+            setMapStyle(command.style);
+            break;
+          case 'set_chrome':
+            setChromeVisible(command.visible);
             break;
           case 'set_projection':
             // Matches selectFlatMap (:331-332) and the `g` key (:437-438).
@@ -446,6 +523,55 @@ export default function Dashboard() {
               setActiveLayers(prev => ({ ...prev, terrain_elevation: false, terrain_3d: false }));
             }
             setMapProjection(command.projection);
+            break;
+          case 'draw_shape': {
+            /* toDrawResult, then toShape — the same two steps handleDrawComplete
+               takes (:608). A shape sent by the brain is therefore the same
+               object a hand would have produced, so the renderer, the contents
+               sweep, the export and the tripwires need no idea which drew it.
+               The door has already validated the geometry; undefined here would
+               mean the two disagreed about the minimums, so it is dropped
+               rather than guessed at. */
+            const result = toDrawResult(command.kind, command.coords);
+            if (!result) return;
+            setDrawnPolygons(prev => {
+              const shape = toShape(result, prev, prev.length);
+              return [command.name ? { ...shape, name: command.name } : shape, ...prev];
+            });
+            break;
+          }
+          case 'clear_shapes':
+            /* Matches the toolbar's own Clear All (:1930), which also drops the
+               selection: a selected shape that no longer exists leaves the
+               panel describing something the map is not showing. */
+            setDrawnPolygons([]);
+            setSelectedPolygon(null);
+            break;
+          case 'report_state':
+            // Re-runs the reporting effect, which is the ONE place the body is
+            // built. Nothing here builds a second one.
+            setReportNonce(n => n + 1);
+            break;
+          case 'set_layer_params':
+            /* Writes the question only. Switching the layer ON stays set_layers'
+               job, so a sender that wants both sends both and each is acked for
+               what it actually did — rather than one verb quietly doing two
+               things and acking once. The fetch follows from the state change,
+               through the same effect a human typing in the panel goes through,
+               so there is one fetch path and not two. */
+            /* The verb carries the QUESTION and not the source. Whoever is
+               driving the panel chose which upstream to ask, and a brain that
+               re-asks about somewhere else has said nothing about wanting that
+               changed — so the provider is carried across rather than reset to
+               the catalogue default under them. */
+            setLayerParams(prev => ({
+              ...prev,
+              [command.layer]: {
+                ...EMPTY_PARAMS,
+                provider: prev[command.layer]?.provider ?? null,
+                ...command.params,
+              },
+            }));
             break;
           case 'open_camera': {
             const cameras = dataRef.current?.cameras as Array<{ id: string | number }> | undefined;
@@ -457,11 +583,16 @@ export default function Dashboard() {
             /* Clicking a camera on the map also flies to it (OsirisMap.tsx:973),
                so the verb does too rather than inventing a second behaviour. */
             if (Number.isFinite(camera.lat) && Number.isFinite(camera.lng)) {
-              autoLocateCancelled.current = true;
               setFlyToLocation({ lat: camera.lat as number, lng: camera.lng as number, zoom: 13, ts: Date.now() });
             }
             break;
           }
+          case 'select_feature':
+            /* ts, not just the id: asking twice for the same pin is a real ask
+               ("show me that one again" after the operator closed it), and a
+               bare id would be a no-op the second time while still being acked. */
+            setOpenFeature({ layer: command.layer, id: command.featureId, ts: Date.now() });
+            break;
         }
       },
     });
@@ -485,7 +616,13 @@ export default function Dashboard() {
         if (document.fullscreenElement) document.exitFullscreen();
         else document.documentElement.requestFullscreen();
       }
-      if (e.key === 'l') setShowLayers(p => !p);
+      /* `l` was the layer rail's own toggle and is now the CHROME switch, which
+         is the same gesture the key was already reached for: with the chrome
+         down there is no rail to toggle, and a key that appeared to do nothing
+         is worse than one that does the obvious thing. The rail's own boolean
+         is gone with it: it could only ever be true once the chrome was up, and
+         a state with one reachable value is the showScmPanel mistake again. */
+      if (e.key === 'l') setChromeVisible(p => !p);
       if (e.key === 'm') setShowMarkets(p => !p);
       if (e.key === 'c') setShowScmPanel(p => !p);
       if (e.key === 'i') setShowIntel(p => !p);
@@ -695,6 +832,25 @@ export default function Dashboard() {
 
   // ── LAYER-AWARE DATA LOADING — only fetch when layer is toggled ON ──
   const layerFetchedRef = useRef<Set<string>>(new Set());
+
+  /* Rows per parameterised layer, PER SOURCE: { news_probe: { gdelt: [...] } }.
+     Kept apart so a source can be switched off and its pins removed without
+     re-asking the ones still on — and so two sources answering at different
+     speeds do not overwrite each other on the way in. */
+  const probeRowsRef = useRef<Record<string, Record<string, unknown[]>>>({});
+
+  /** Every enabled source's rows, in the order the buckets were filled. */
+  const flattenProbeRows = useCallback((layerId: string): unknown[] => {
+    const bucket = probeRowsRef.current[layerId];
+    if (!bucket) return [];
+    return Object.values(bucket).flat();
+  }, []);
+
+  /** Re-publish a layer's rows after a source was removed. */
+  const mergeProbeRows = useCallback((layerId: string, dataKey: string) => {
+    dataRef.current = { ...dataRef.current, [dataKey]: flattenProbeRows(layerId) };
+    setDataVersion(v => v + 1);
+  }, [flattenProbeRows]);
   useEffect(() => {
     if (!activeLayers.cctv) return;
     return loadCameraCatalog(cameras => {
@@ -731,6 +887,129 @@ export default function Dashboard() {
       // marker's epoch to draw a track that still passes through it.
       fetchEndpoint('/api/satellites', d => ({ ...d, satellites_at: d.timestamp }));
       layerFetchedRef.current.add('satellites');
+    }
+    /* ── THE GENERIC PATH ──
+       Every catalogue row carrying a route and a paint spec fetches here, with
+       no branch of its own. This loop replaces the per-layer `if` below for any
+       layer that opts in; the hand-written branches stay until each is migrated
+       deliberately, and layers-catalog's PAINT_EXEMPT names every one that has
+       not been, with its reason. */
+    for (const row of genericLayers()) {
+      if (!activeLayers[row.id]) continue;
+      const { dataKey, rowsKey } = row.paint;
+
+      /* A PARAMETERISED ROW is keyed by its parameters, not by its id alone.
+         layerFetchedRef exists to stop a layer refetching on every render, and
+         with a bare id it would also stop the SECOND question ever being asked:
+         switch the layer on for Paris, retype Tokyo, and nothing happens. The
+         key carries the question so a new question is a new fetch and the same
+         question still costs one.
+
+         With no place to ask about it does not fetch at all — no call, no
+         quota, nothing drawn. That is what makes a metered layer safe to leave
+         switched on. */
+      if (row.probe) {
+        const params = layerParams[row.id] ?? EMPTY_PARAMS;
+
+        /* ── ONE CALL PER SOURCE THE OPERATOR TICKED ──
+           A news layer is not one upstream. Each source has its own key, its
+           own quota, its own geo tier and its own idea of where a story is, and
+           the whole point of the sub-menu is to turn them on one at a time and
+           see which of them actually answers. So this fans out: one request per
+           enabled source, each kept in its own bucket, and the layer's rows are
+           the buckets concatenated.
+
+           Merged rather than overwritten because they all paint through one
+           dataKey. Writing straight to it would mean the last provider to
+           answer erased every other one — the sources would appear to work
+           alone and vanish together. */
+        const sources = probeSources[row.id] ?? [];
+
+        /* A source switched OFF takes its pins with it, and leaves the others
+           alone. Pruning the bucket is the whole removal: nothing is re-asked,
+           so turning one off costs nothing and turning it back on is a cache
+           hit rather than a second call. */
+        const held = probeRowsRef.current[row.id];
+        if (held) {
+          let pruned = false;
+          for (const gone of Object.keys(held).filter(p => !sources.includes(p))) {
+            delete held[gone];
+            pruned = true;
+          }
+          if (pruned) mergeProbeRows(row.id, dataKey);
+        }
+
+        if (sources.length === 0) continue;
+
+        /* NO SCOPE IS A LEGITIMATE QUESTION HERE. "What is happening in the
+           world" names no place, and every one of these sources answers it —
+           that is the shape the globe wants. A place still narrows it when one
+           is given; it is simply no longer required before anything is asked. */
+        const query = paramsQuery(params);
+
+        for (const provider of sources) {
+          /* paramsKey opens with the provider, so each source is its own
+             question and two of them never share a fetch-once key. */
+          const key = `${row.id}|${paramsKey({ ...params, provider })}`;
+          if (layerFetchedRef.current.has(key)) continue;
+          layerFetchedRef.current.add(key);
+
+          /* Fetched here rather than through fetchEndpoint, which drops a
+             non-2xx body on the floor. Every refusal this door gives is BY NAME
+             — no_credential, capability_unsupported, quota_exhausted,
+             provider_timeout — and the name is the entire result of switching a
+             source on. Throwing it away would make a source that refuses and a
+             source that answers with nothing look identical. */
+          const url = `${row.appRoute}?provider=${encodeURIComponent(provider)}${query ? `&${query}` : ''}`;
+          setSourceStatus(row.id, provider, { state: 'loading' });
+
+          void (async () => {
+            const started = Date.now();
+            try {
+              const res = await fetch(url, { cache: 'no-store' });
+              const body = await res.json().catch(() => null) as Record<string, unknown> | null;
+              const ms = Date.now() - started;
+
+              if (!res.ok || body === null || body.ok === false) {
+                setSourceStatus(row.id, provider, {
+                  state: 'error',
+                  status: res.status,
+                  refusal: typeof body?.refusal === 'string' ? body.refusal : `http_${res.status}`,
+                  detail: typeof body?.detail === 'string' ? body.detail : 'the door sent no detail',
+                  ms,
+                });
+                return;
+              }
+
+              const rows = Array.isArray(body[rowsKey]) ? body[rowsKey] as Record<string, unknown>[] : [];
+              const bucket = probeRowsRef.current[row.id] ?? (probeRowsRef.current[row.id] = {});
+              bucket[provider] = rows;
+
+              dataRef.current = { ...dataRef.current, [dataKey]: flattenProbeRows(row.id) };
+              setDataVersion(v => v + 1);
+
+              /* Rows RETURNED and rows DRAWN are different numbers, and the gap
+                 is the whole story for a scoped source: it answers with plenty
+                 and places none of it. Both are shown. */
+              const drawn = rows.filter(r => Number.isFinite(r.lat) && Number.isFinite(r.lng)).length;
+              setSourceStatus(row.id, provider, { state: 'ok', rows: rows.length, drawn, ms });
+            } catch (e) {
+              setSourceStatus(row.id, provider, {
+                state: 'error',
+                refusal: 'unreachable',
+                detail: e instanceof Error ? e.message : String(e),
+                ms: Date.now() - started,
+              });
+            }
+          })();
+        }
+        continue;
+      }
+
+      if (!layerFetchedRef.current.has(row.id)) {
+        fetchEndpoint(row.appRoute, (d: Record<string, unknown>) => ({ [dataKey]: d[rowsKey] }));
+        layerFetchedRef.current.add(row.id);
+      }
     }
     // Fires
     if (activeLayers.fires && !layerFetchedRef.current.has('fires')) {
@@ -823,7 +1102,86 @@ export default function Dashboard() {
     }
 
 
-  }, [activeLayers]);
+    // layerParams is a dependency because a parameterised row refetches when
+    // its question changes, not only when it is switched on.
+    // probeSources belongs here: ticking a source IS the request to fetch it,
+    // and untucking one is the request to take its pins off.
+  }, [activeLayers, layerParams, probeSources]);
+
+  /* ── THE PANE SAYS WHAT IT IS SHOWING ──
+     Which layers are up and what they were asked about is BROWSER state, and
+     until now it lived only here. So nothing else could answer "is that already
+     loaded?" — and the brain, asked about Warsaw while this page was holding a
+     fresh worldnews answer for Warsaw, spent a metered call and twenty-five
+     seconds finding out what was already on screen.
+
+     Pushed rather than inferred: the server cannot know a layer is ON, and
+     guessing from which routes have been fetched would report a layer as
+     visible because it was fetched once and switched off since.
+
+     Debounced, because toggling a group flips several layers in a frame and
+     each one would otherwise be its own POST. Failures are ignored on purpose:
+     this is a courtesy to other readers, and a globe that cannot report must
+     still draw. */
+  useEffect(() => {
+    const report = setTimeout(() => {
+      const counts: Record<string, number> = {};
+      for (const row of genericLayers()) {
+        const rows = dataRef.current?.[row.paint.dataKey];
+        if (Array.isArray(rows)) counts[row.id] = rows.length;
+      }
+
+      void fetch('/api/earth/view', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(buildPaneReport({
+          activeLayers,
+          counts,
+          layerParams,
+          probeSources,
+          probeStatus,
+          /* Where the camera actually is, read back off the map rather than
+             inferred from the last fly_to that was SENT. OsirisMap reports its
+             centre on moveend (onMapCenter) and its zoom with it
+             (onViewStateChange), so both are settled values rather than
+             per-drag-frame ones. Null until it has settled once, which is
+             honest: before that there is no position. */
+          camera: mapCenter
+            ? {
+                lat: mapCenter.lat, lng: mapCenter.lng, zoom: mapView.zoom,
+                ...(mapCenter.bounds ? { bounds: mapCenter.bounds } : {}),
+              }
+            : null,
+          chrome: {
+            chromeVisible, showMarkets, showAlerts, showSpaceCam, showScmPanel,
+            showIntel, showDrawing, showDesktopSearch, showDirections,
+            showRemote, showArcGIS, mobilePanel, isFullscreen,
+          },
+          view: {
+            projection: mapProjection, basemap: mapStyle, theme: osirisTheme,
+            terrainFocus, terrainStatus,
+          },
+          shapes: {
+            drawn: drawnPolygons.map(s => ({ id: s.id, name: s.name, kind: s.kind })),
+            selected: selectedPolygon,
+            drawMode,
+          },
+          selectedFeature,
+          activeCamera: activeCamera ? { id: String(activeCamera.id), name: String(activeCamera.name ?? '') } : null,
+        })),
+        keepalive: true,
+      }).catch(() => { /* reporting is a courtesy; drawing is the job */ });
+    }, 400);
+
+    return () => clearTimeout(report);
+  }, [
+    activeLayers, layerParams, probeSources, probeStatus, dataVersion,
+    mapCenter, mapView, chromeVisible, showMarkets, showAlerts, showSpaceCam,
+    showScmPanel, showIntel, showDrawing, showDesktopSearch, showDirections,
+    showRemote, showArcGIS, mobilePanel, isFullscreen, mapProjection, mapStyle,
+    osirisTheme, terrainFocus, terrainStatus, drawnPolygons, selectedPolygon,
+    drawMode, activeCamera, reportNonce, selectedFeature,
+  ]);
 
   // ── LAYER-AWARE POLLING — only poll data for active layers ──
   useEffect(() => {
@@ -921,7 +1279,7 @@ export default function Dashboard() {
 
   // Reactive layer fetch: handled by layerFetchedRef above (no duplicate)
 
-  // ── OSIRIS SDK — Intelligence Fusion Layer ──
+  // ── SDK — Intelligence Fusion Layer ──
   // Produces node coordinates for the SDK network mesh visualization.
   // Does NOT duplicate existing layer visuals — SDK layer is LINES ONLY.
   // Cameras are excluded — they have their own dedicated layer.
@@ -1006,206 +1364,37 @@ export default function Dashboard() {
 
 
   return (
-    <main className="fixed inset-0 w-full h-full bg-[var(--bg-void)] overflow-hidden">
+    <main
+      className="fixed inset-0 w-full h-full bg-[var(--bg-void)] overflow-hidden"
+      data-chrome={chromeVisible ? 'shown' : 'hidden'}
+    >
 
-      {/* ── SPLASH ── */}
-      <AnimatePresence>
-        {showSplash && (
-          <motion.div
-            initial={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.8, ease: 'easeInOut' }}
-            className="absolute inset-0 z-[999] flex flex-col items-center justify-center overflow-hidden"
-            style={{ background: 'radial-gradient(ellipse at center, #0a0a14 0%, var(--bg-void) 70%)' }}
-          >
-            {/* ── Scanline CRT overlay ── */}
-            <div className="absolute inset-0 pointer-events-none z-[1]" style={{
-              backgroundImage: 'repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(212,175,55,0.015) 2px, rgba(212,175,55,0.015) 4px)',
-              animation: 'splashScanDrift 8s linear infinite',
-            }} />
-
-            {/* ── V4.2 badge — top-left ── */}
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 0.6 }}
-              transition={{ delay: 0.8, duration: 0.5 }}
-              className="absolute top-6 left-6 z-[2] font-mono text-[11px] tracking-[0.3em] text-[var(--gold-primary)]"
-            >
-              V4.2
-            </motion.div>
-
-
-
-            {/* ── Geometric tactical logo ── */}
-            <div className="relative w-40 h-40 mb-8 flex items-center justify-center z-[2]">
-              {/* Outer ring — slow clockwise */}
-              <motion.div
-                initial={{ opacity: 0, scale: 0.6, rotate: 0 }}
-                animate={{ opacity: 1, scale: 1, rotate: 360 }}
-                transition={{ opacity: { duration: 0.6 }, scale: { duration: 0.8, ease: 'easeOut' }, rotate: { duration: 20, repeat: Infinity, ease: 'linear' } }}
-                className="absolute inset-0 rounded-full"
-                style={{ border: '1px solid rgba(212,175,55,0.2)' }}
-              >
-                <div className="absolute top-0 left-1/2 -translate-x-1/2 -translate-y-1/2 w-2 h-2 rounded-full" style={{ background: 'var(--gold-primary)', boxShadow: '0 0 12px var(--gold-primary), 0 0 24px rgba(212,175,55,0.3)' }} />
-                <div className="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2 w-1 h-1 rounded-full" style={{ background: 'rgba(212,175,55,0.5)', boxShadow: '0 0 6px rgba(212,175,55,0.3)' }} />
-              </motion.div>
-
-              {/* Middle ring — faster counter-clockwise */}
-              <motion.div
-                initial={{ opacity: 0, scale: 0.4, rotate: 0 }}
-                animate={{ opacity: 1, scale: 1, rotate: -360 }}
-                transition={{ opacity: { duration: 0.6, delay: 0.15 }, scale: { duration: 0.8, delay: 0.15, ease: 'easeOut' }, rotate: { duration: 12, repeat: Infinity, ease: 'linear' } }}
-                className="absolute rounded-full"
-                style={{ inset: '18px', border: '1px solid rgba(0,229,255,0.15)' }}
-              >
-                <div className="absolute top-1/2 right-0 translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full" style={{ background: 'var(--cyan-primary)', boxShadow: '0 0 10px var(--cyan-primary), 0 0 20px rgba(0,229,255,0.2)' }} />
-                <div className="absolute bottom-0 left-1/4 translate-y-1/2 w-1 h-1 rounded-full" style={{ background: 'rgba(0,229,255,0.4)' }} />
-              </motion.div>
-
-              {/* Inner ring — fastest clockwise */}
-              <motion.div
-                initial={{ opacity: 0, scale: 0.2, rotate: 0 }}
-                animate={{ opacity: 1, scale: 1, rotate: 360 }}
-                transition={{ opacity: { duration: 0.6, delay: 0.3 }, scale: { duration: 0.8, delay: 0.3, ease: 'easeOut' }, rotate: { duration: 7, repeat: Infinity, ease: 'linear' } }}
-                className="absolute rounded-full"
-                style={{ inset: '40px', border: '1px solid rgba(212,175,55,0.25)' }}
-              >
-                <div className="absolute top-0 left-1/4 -translate-y-1/2 w-1.5 h-1.5 rounded-full" style={{ background: 'var(--gold-primary)', boxShadow: '0 0 8px var(--gold-primary)' }} />
-              </motion.div>
-
-              {/* Core circle + crosshair */}
-              <motion.div
-                initial={{ opacity: 0, scale: 0 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ delay: 0.4, duration: 0.6, ease: [0.34, 1.56, 0.64, 1] }}
-                className="relative w-12 h-12 rounded-full flex items-center justify-center"
-                style={{ border: '2px solid var(--gold-primary)', boxShadow: '0 0 20px rgba(212,175,55,0.15), inset 0 0 20px rgba(212,175,55,0.05)' }}
-              >
-                <motion.div
-                  animate={{ opacity: [0.3, 0.8, 0.3] }}
-                  transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
-                  className="w-5 h-5 rounded-full"
-                  style={{ background: 'radial-gradient(circle, rgba(212,175,55,0.4) 0%, rgba(212,175,55,0.05) 70%)' }}
-                />
-                {/* Crosshair lines */}
-                <div className="absolute w-[1px] h-full" style={{ background: 'linear-gradient(to bottom, transparent, rgba(212,175,55,0.3), transparent)' }} />
-                <div className="absolute w-full h-[1px]" style={{ background: 'linear-gradient(to right, transparent, rgba(212,175,55,0.3), transparent)' }} />
-              </motion.div>
-
-              {/* Faint pulsing radar sweep */}
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: [0, 0.15, 0], rotate: [0, 360] }}
-                transition={{ opacity: { duration: 3, repeat: Infinity }, rotate: { duration: 3, repeat: Infinity, ease: 'linear' }, delay: 0.6 }}
-                className="absolute inset-[10px] rounded-full"
-                style={{ background: 'conic-gradient(from 0deg, transparent 0deg, rgba(212,175,55,0.15) 40deg, transparent 80deg)' }}
-              />
-            </div>
-
-            {/* ── OSIRIS title — letter-by-letter stagger ── */}
-            <div className="flex items-center gap-[2px] mb-3 z-[2]">
-              {'OSIRIS'.split('').map((letter, i) => (
-                <motion.span
-                  key={i}
-                  initial={{ opacity: 0, y: 20, filter: 'blur(8px)' }}
-                  animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-                  transition={{ delay: 0.5 + i * 0.08, duration: 0.5, ease: 'easeOut' }}
-                  className="text-4xl md:text-5xl font-bold tracking-[0.5em] font-mono"
-                  style={{ color: 'var(--text-heading)', textShadow: '0 0 30px rgba(212,175,55,0.2)' }}
-                >
-                  {letter}
-                </motion.span>
-              ))}
-            </div>
-
-            {/* ── Subtitle — typewriter reveal ── */}
-            <div className="overflow-hidden mb-8 z-[2]">
-              <motion.div
-                initial={{ width: 0 }}
-                animate={{ width: '100%' }}
-                transition={{ delay: 1.2, duration: 0.8, ease: 'easeInOut' }}
-                className="overflow-hidden whitespace-nowrap"
-              >
-                <p className="text-[11px] md:text-[10px] font-mono tracking-[0.5em] text-[var(--gold-primary)]" style={{ opacity: 0.8 }}>
-                  GLOBAL INTELLIGENCE PLATFORM
-                </p>
-              </motion.div>
-            </div>
-
-            {/* ── Multi-stage progress bar ── */}
-            <div className="w-64 md:w-80 z-[2]">
-              {/* Thin progress track */}
-              <div className="relative w-full h-[2px] rounded-full overflow-hidden" style={{ background: 'rgba(212,175,55,0.1)' }}>
-                <motion.div
-                  initial={{ width: '0%' }}
-                  animate={{ width: ['0%', '25%', '50%', '78%', '100%'] }}
-                  transition={{ duration: 2.2, delay: 0.5, times: [0, 0.25, 0.5, 0.75, 1], ease: 'easeInOut' }}
-                  className="absolute inset-y-0 left-0 rounded-full"
-                  style={{ background: 'linear-gradient(90deg, var(--gold-primary), var(--cyan-primary), var(--gold-primary))', boxShadow: '0 0 12px rgba(212,175,55,0.4)' }}
-                />
-              </div>
-
-              {/* Status messages — cycling */}
-              <div className="mt-3 h-4 flex items-center justify-center">
-                {[
-                  { text: 'ESTABLISHING SECURE CONNECTION...', delay: 0.5 },
-                  { text: 'INITIALIZING FEEDS...', delay: 1.1 },
-                  { text: 'CALIBRATING SENSORS...', delay: 1.7 },
-                  { text: 'SYSTEM READY', delay: 2.2 },
-                ].map((stage, i) => (
-                  <motion.span
-                    key={i}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: [0, 1, 1, 0] }}
-                    transition={{ delay: stage.delay, duration: 0.6, times: [0, 0.1, 0.7, 1] }}
-                    className="absolute text-[10px] font-mono tracking-[0.25em]"
-                    style={{ color: i === 3 ? 'var(--cyan-primary)' : 'var(--text-muted)' }}
-                  >
-                    {stage.text}
-                  </motion.span>
-                ))}
-              </div>
-            </div>
-
-            {/* ── Decorative grid lines ── */}
-            <div className="absolute inset-0 pointer-events-none z-[0]" style={{ opacity: 0.03 }}>
-              <div className="absolute inset-0" style={{
-                backgroundImage: 'linear-gradient(rgba(212,175,55,0.5) 1px, transparent 1px), linear-gradient(90deg, rgba(212,175,55,0.5) 1px, transparent 1px)',
-                backgroundSize: '60px 60px',
-              }} />
-            </div>
-
-            {/* ── Corner frame accents ── */}
-            {[
-              { t: '10px', l: '10px', bw: '2px 0 0 2px' },
-              { t: '10px', r: '10px', bw: '2px 2px 0 0' },
-              { b: '10px', l: '10px', bw: '0 0 2px 2px' },
-              { b: '10px', r: '10px', bw: '0 2px 2px 0' },
-            ].map((pos, i) => (
-              <motion.div
-                key={i}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 0.3 }}
-                transition={{ delay: 0.8 + i * 0.1, duration: 0.5 }}
-                className="absolute w-8 h-8 z-[2]"
-                style={{ top: pos.t, bottom: pos.b, left: pos.l, right: pos.r, borderWidth: pos.bw, borderStyle: 'solid', borderColor: 'var(--gold-primary)' }}
-              />
-            ))}
-
-
-
-            {/* ── Inline keyframe for scanline drift ── */}
-
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-
+      {/* ── THE CHROME TOGGLE ──
+          The one control that survives its own switch, so it carries the keep
+          mark. Everything else on this page can be hidden; the way back cannot,
+          or hiding the chrome would be a one-way door needing a reload.
+          Marked on the BUTTON and not on a wrapper: the rule in globals.css
+          matches direct children of <main>, and a wrapper would be one more
+          element to keep in step with this one. */}
+      <button
+        data-chrome-keep
+        onClick={() => setChromeVisible(v => !v)}
+        title={chromeVisible ? 'Hide the panels (L)' : 'Show the panels (L)'}
+        aria-label={chromeVisible ? 'Hide the panels' : 'Show the panels'}
+        aria-pressed={chromeVisible}
+        className="absolute top-3 left-3 z-[1000] w-9 h-9 flex items-center justify-center rounded-md
+                   border border-[var(--border-primary)] bg-[var(--bg-void)]/70 backdrop-blur-sm
+                   text-[var(--text-muted)] hover:text-[var(--gold-primary)]
+                   hover:bg-[var(--hover-accent)] transition-colors pointer-events-auto"
+      >
+        {chromeVisible ? <X size={16} /> : <PanelsTopLeft size={16} />}
+      </button>
 
       {/* ── MAP ── */}
       <ErrorBoundary name="Map">
         <OsirisMap 
           key={osirisTheme}
+          onSettled={announceGlobeReady}
           data={data} 
           activeLayers={activeLayers} 
           projection={mapProjection === 'mercator' ? 'mercator' : 'globe'}
@@ -1219,12 +1408,15 @@ export default function Dashboard() {
           onRightClick={handleRightClick} 
           onViewStateChange={setMapView} 
           flyToLocation={flyToLocation}
+          fitBounds={fitBounds}
           sweepData={sweepData}
           scanTargets={scanTargets}
           demoMode={demoMode}
           theme={osirisTheme}
           arcgisLayers={arcgisLayers.filter(l => l.visible).map(l => ({ id: l.id, title: l.title, geojson: l.geojson, color: l.color, opacity: l.opacity }))}
           onMapCenter={setMapCenter}
+          openFeature={openFeature}
+          onFeatureOpen={setSelectedFeature}
           route={activeRoute}
           userLocation={
             navSession && navProgress
@@ -1348,25 +1540,10 @@ export default function Dashboard() {
         )}
       </motion.div>
 
-      {/* ── HEADER ── */}
-      <motion.div initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 1, delay: 2.5 }} className={`absolute top-4 z-[200] pointer-events-none flex flex-col`} style={{ left: isMobile ? '24px' : '64px', right: '24px' }}>
-        <div className="flex items-center gap-3 w-fit">
-          <svg viewBox="0 0 650 500" className="w-8 h-8 md:w-10 md:h-10 shrink-0 transition-colors duration-500 text-[#D4AF37] drop-shadow-[0_0_8px_rgba(255,215,0,0.5)]" fill="currentColor">
-            <path d="m620.39,364.82c-0.53628-7.2677-1.7767-14.482-5.0286-21.276-9.4786-19.803-33.963-29.34-53.026-19.284-15.333,8.0885-22.563,29.331-13.578,45.149,6.873,12.099,23.072,18.235,35.622,10.228,4.4328-2.828,7.6343-7.2793,8.9938-12.286,1.3595-5.0063,0.68452-10.798-2.9392-15.401-2.2364-2.8407-5.4473-4.7654-9.1114-5.408-3.664-0.64263-8.1708,0.40388-10.875,3.9972-1.7829,2.3692-1.91,4.5449-1.4108,7.1127,0.24961,1.2839,0.78116,2.8399,2.3513,3.9972,1.5702,1.1573,4.2926,1.9424,5.5844,0.58783,1.1069-1.1607-0.67477-3.153-0.73029-4.7559-0.0388-0.83158-0.0772-1.7317,0.26004-2.4745,0.89679-1.1463,1.8493-1.342,3.4682-1.0581,1.6548,0.29023,3.6474,1.4542,4.5851,2.6452v0.0588c2.0224,2.5986,2.3717,5.5943,1.5284,8.6999-0.81645,3.0066-2.8568,5.919-5.4668,7.7006l-0.29391,0.23513c-8.5452,5.4516-18.484,0.70317-23.392-7.9366-6.7162-11.823-1.5113-26.282,10.285-32.505,15.078-7.9537,35.744,1.451,40.36,17.085,4.566,15.464,2.8715,30.938,0.27385,37.511l10.609,0.073c2.5579-12.089,1.9287-15.035,1.9287-22.696z" />
-            <path d="m158.66,157a70.231,70.231,0,0,0,-14.44,42.81,70.235,70.235,0,1,0,140.47,0,70.231,70.231,0,0,0,-14.28,-42.81h-111.75z" />
-            <path d="m140.86,465.53c-6.7333,0-8.7137-5.4462-12.181-25.899-2.4479-14.774-7.1068-28.463-10.502-43.043-3.0219-13.117-5.6425-20.332-9.6694-26.618-6.5526-10.229-6.3011-20.921,0.71691-30.481,6.33-8.6232,6.827-11.121,6.5471-32.901-0.13783-10.725-0.56403-21.286-0.94711-23.468-0.88077-5.0179-4.6148-7.6923-13.904-9.9586-8.4827-2.0695-16.525-2.2933-41.967-1.1681-18.144,0.80245-20.457,0.72323-22.75-0.77901-5.627-3.687-2.9527-8.8405,12.261-23.626,15.69-15.249,23.876-24.688,38.811-44.75,26.839-36.053,30.927-40.83,57.501-49.189,19.575-6.1582,26.691-9.0119,62.031-10.06,24.654-0.7309,38.767,2.5963,45.357,3.3466,25.219,2.8716,66.247,14.877,91.933,26.083,13.581,5.9249,14.042,6.1723,30.115,16.152,11.981,7.4391,18.733,10.459,35.44,15.034,34.886,9.553,56.753,7.7583,92,10.378,9.2579,0.68808,49.298,3.5149,74.5,4.4784,30.689,1.1732,35.835-2.0376,38.423,0.54994,2.0315,2.0315,0.5636,8.1815,0.6024,14.306,0.0237,3.7378-0.18399,7.6642-0.48569,11.602-8.1923-1.424-8.0353-1.3676-26.54-2.9165-1.6808-0.14069-16.718-1.6695-44.5-4.1726-11.867-1.0692-70.326-2.8448-105.5-3.9248-16.997-0.52189-34.357-4.7228-51-1.2347-5.7624,1.2076,2.387-1.1161-16,7.4812-36.313,14.051-55.853,23.79-104.5,32.83-30.774,4.5201-33.208,4.9745-36.376,7.2909-1.7456,1.2764-1.662,1.6171,1.6767,6.8363,3.5642,5.5717,14.275,15.81,29.699,28.389,51.619,43.564,115.05,77.431,162.89,98.598,22.221,9.5122,37.55,14.655,50.108,16.811,61.892,13.654,134.26-9.4938,136.11-56.959,0.0489-1.256,0.49928-6.001-0.1398-12.079-0.44539-4.2357-0.89625-7.3216-2.2932-11.095-3.9795-10.75-12.413-20.407-28.672-21.755-11.746,0.022-20.375,6.1561-23.95,16.17-4.5622,12.78,1.3185,27.071,14.023,29.565,6.6403,1.3038,11.222-0.5256,14.271-4.4679,3.3424-4.3221,3.72-12.026,1.3559-15.634-2.2757-3.4732-7.2459-5.2754-10.824-3.9248-3.6125,1.3636-4.9933,0.36555-0.6538-3.1839,0.38036-0.24867,0.77844-0.4586,1.191-0.63136,6.6675-2.7918,17.127,4.1226,17.913,14.135,0.7119,11.495-7.7045,20.279-19.249,20.94-6.5659,0.37574-14.594-1.9665-20.026-7.8035-13.425-14.428-9.1712-34.885,2.9586-45.762,4.6131-4.1366,7.7535-6.0583,14.065-7.4773,19.37-4.3554,37.69,4.5134,45.528,24.301,3.5645,8.9992,3.7675,16.201,3.8515,23.221,0.70438,58.895-65.742,87.202-131.95,82.517-28.009-2.4123-46.229-6.8095-80.495-20.915-36.58-12.09-143.44-68.32-207.96-120.33-18.846-15.317-30.511-22.813-33.055-21.24-0.61585,0.38062-0.98989,11.992-0.99221,30.802-0.004,28.758-0.1019,30.352-2.0717,33.583-3.2793,5.3791-4.935,17.725-5.9822,44.608-1.6327,41.914-2.675,60.915-3.4439,62.778-1.3963,3.383-7.0306,4.6642-13.289,4.6642zm221.62-252.27c0.41803-2.1707-4.6044-8.6243-11.231-13.08-10.396-6.9893-22.385-11.512-34.092-15.96-71.934-23.518-145.08-20.065-174.03-4.962-10.593,5.1512-14.126,7.777-22.813,15.582-4.1291,3.7102-9.5939,9.7305-12.144,13.379-5.133,7.3428-10.014,13.339-19.014,23.362-9.3026,10.359-14.5,16.774-14.5,17.897,0,1.5721,7.8962,3.1488,17.5,3.5809,81.15,10.292,230.44,14.198,270.32-39.799zm224.18-69.351c-16.558-0.50003-42.467-2.0158-63.5-4.8954-19.525-2.6732-39.047-6.067-58-11.467-17.982-5.123-35.124-12.85-52.5-19.754-7.7243-3.0694-15.32-6.4533-23-9.6318-8.319-3.4429-16.53-7.1723-25-10.224-15.523-5.5928-30.986-11.946-47.239-14.789-41.988-7.3464-85.261-8.7793-127.76-5.4986-23.554,1.8182-46.695,7.7124-69.5,13.878-17.863,4.8293-35.019,11.972-52.5,18.041-5.069,1.761-10.039,6.841-15.177,5.321-5.396-1.6-10.73-7.749-10.317-13.361,0.434-5.884,7.835-9.014,12.753-12.272,16.823-11.146,36.498-17.485,55.661-23.803,19.219-6.3349,38.923-12.127,59.072-14.001,54.326-5.0532,110.09-3.4301,163.5,7.7269,28.29,5.9098,53.945,20.759,81,30.92,31.437,11.806,61.76,27.444,94.5,34.909,33.045,7.534,83.745,9.6292,101.22,9.5911,6.5425-0.0143,6.7685,0.0708,8.3595,3.1475,1.8515,3.5805,3.1256,14.296,1.7926,15.077-1.3395,0.78418-21.593,1.4453-33.376,1.0894z" />
-          </svg>
-          <div className="flex flex-col items-start gap-0.5">
-            <h1 className="text-lg md:text-xl font-bold tracking-[0.4em] text-[#D4AF37] font-mono">OSIRIS</h1>
-            <span className="text-[9px] md:text-[10px] font-mono tracking-[0.2em] opacity-80 uppercase text-[#D4AF37]">OPEN SOURCE INTELLIGENCE</span>
-          </div>
-        </div>
-        <div className="flex items-center gap-3 mt-1.5 pl-[44px] min-w-0 pr-4">
-          <span className="text-[9px] md:text-[9px] text-[var(--text-muted)] font-mono tracking-[0.2em] md:tracking-[0.3em] uppercase opacity-40 truncate">
-            REAL-TIME GLOBAL MONITORING <span className="hidden md:inline">· FLIGHTS · MARITIME · SATELLITES · CCTV · WEATHER · CYBER THREATS</span>
-          </span>
-        </div>
-      </motion.div>
+      {/* The branded header stood here: a wordmark, a mark and a strapline for a
+          product that is not ours. This page descends from Osiris (MIT) and the
+          attribution for that lives in LICENSE and README, which is what the
+          licence actually asks for -- not a masthead on someone else’s app. */}
 
 
       {/* ── TOP-RIGHT STATUS (desktop) ── */}
@@ -1392,44 +1569,17 @@ export default function Dashboard() {
 
         <span className="text-[11px] font-bold tracking-[0.2em] text-[var(--text-muted)] opacity-50">V.4.1</span>
         
-        <TokenPanel />
-
-        <a href='https://ko-fi.com/M8D41ZYW4Z' target='_blank' rel='noopener noreferrer' className="pointer-events-auto glass-panel px-3 py-1.5 flex items-center gap-1.5 text-[9px] font-mono tracking-widest hover:opacity-80 transition-opacity border-[var(--gold-primary)]/40 bg-[var(--gold-primary)]/10 ml-3 shadow-[0_0_10px_rgba(255,215,0,0.1)]">
-          <div className="w-1.5 h-1.5 rounded-full bg-[var(--gold-primary)] animate-osiris-pulse" />
-          <span className="text-[var(--gold-primary)] font-bold">SUPPORT</span>
-        </a>
-
-        <a href='https://shop.osirisai.live/' target='_blank' rel='noopener noreferrer' className="pointer-events-auto glass-panel px-3 py-1.5 flex items-center gap-1.5 text-[9px] font-mono tracking-widest hover:opacity-80 transition-opacity border-[var(--cyan-primary)]/40 bg-[var(--cyan-primary)]/10 ml-3 shadow-[0_0_10px_rgba(0,229,255,0.1)]">
-          <ShoppingBag className="w-3 h-3 text-[var(--cyan-primary)]" />
-          <span className="text-[var(--cyan-primary)] font-bold">MERCH</span>
-        </a>
+        {/* The token pill, the donation link and the merch link stood here.
+            They belong to the upstream project, not to this one. */}
       </motion.div>
 
-      {/* ── MOBILE: Compact top status ── */}
-      {/* The route planner claims the top of a phone screen; leaving this in
-          place would put the support badge underneath the destination field. */}
-      {isMobile && !showDirections && !navSession && (
-        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 2.5 }} className="absolute top-3 right-3 z-[200] pointer-events-auto flex flex-col items-end gap-1.5">
-          <div className="flex items-center gap-2">
-            <TokenPanel />
-            <a href='https://ko-fi.com/M8D41ZYW4Z' target='_blank' rel='noopener noreferrer' className="glass-panel px-2 py-1 flex items-center gap-1.5 text-[9px] font-mono tracking-widest hover:opacity-80 transition-opacity border-[var(--gold-primary)]/40 bg-[var(--gold-primary)]/10">
-              <div className="w-1 h-1 rounded-full bg-[var(--gold-primary)] animate-osiris-pulse" />
-              <span className="text-[var(--gold-primary)] font-bold">SUPPORT</span>
-            </a>
-          </div>
-          {/* A third pill on this row pushes $OSIRIS under the wordmark on a
-              375px phone, so the shop link takes a line of its own. */}
-          <a href='https://shop.osirisai.live/' target='_blank' rel='noopener noreferrer' className="glass-panel px-2 py-1 flex items-center gap-1.5 text-[9px] font-mono tracking-widest hover:opacity-80 transition-opacity border-[var(--cyan-primary)]/40 bg-[var(--cyan-primary)]/10">
-            <ShoppingBag className="w-2.5 h-2.5 text-[var(--cyan-primary)]" />
-            <span className="text-[var(--cyan-primary)] font-bold">MERCH</span>
-          </a>
-        </motion.div>
-      )}
+      {/* The mobile status pills stood here: a token pill, a donation link and a
+          merch link, all of them the upstream project’s and none of them ours. */}
 
 
 
       {/* ── NEW SIDEBAR (Root Level) ── */}
-      {showLayers && !isMobile && <LayerPanel {...terrainPanelProps} data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />}
+      {!isMobile && <LayerPanel {...terrainPanelProps} data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} layerParams={layerParams} setLayerParams={setLayerParams} probeSources={probeSources} setProbeSources={setProbeSources} probeStatus={probeStatus} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />}
 
 
 
@@ -1792,7 +1942,7 @@ export default function Dashboard() {
                 <div className="px-3 pb-3">
                   <div className="flex items-center justify-between mb-2">
                     <span className="hud-text text-[10px] text-[var(--text-primary)]">
-                      {mobilePanel === 'layers' ? 'LAYERS & STATS' : mobilePanel === 'markets' ? 'MARKETS & INTEL' : mobilePanel === 'intel' ? 'INTEL FEED' : mobilePanel === 'recon' ? 'OSIRIS RECON' : mobilePanel === 'remote' ? 'WORLD REMOTE' : 'SEARCH'}
+                      {mobilePanel === 'layers' ? 'LAYERS & STATS' : mobilePanel === 'markets' ? 'MARKETS & INTEL' : mobilePanel === 'intel' ? 'INTEL FEED' : mobilePanel === 'recon' ? 'RECON' : mobilePanel === 'remote' ? 'WORLD REMOTE' : 'SEARCH'}
                     </span>
                     <button onClick={() => setMobilePanel(null)} className="text-[var(--text-muted)] p-1"><X className="w-4 h-4" /></button>
                   </div>
@@ -1807,7 +1957,7 @@ export default function Dashboard() {
                           <div><div className="hud-label" style={{fontSize:'9px'}}>NUC</div><div className="hud-value text-[10px]" style={{color:'var(--accent-nuclear)'}}>{(data.infrastructure?.length||0)}</div></div>
                         </div>
                       </div>
-                      <LayerPanel {...terrainPanelProps} data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} isMobile={true} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />
+                      <LayerPanel {...terrainPanelProps} data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} layerParams={layerParams} setLayerParams={setLayerParams} probeSources={probeSources} setProbeSources={setProbeSources} probeStatus={probeStatus} isMobile={true} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />
                       <div className="mt-8">
                         <ViewPresets onNavigate={(lat, lng, zoom) => { setFlyToLocation({ lat, lng, zoom, ts: Date.now() }); setMobilePanel(null); }} />
                       </div>

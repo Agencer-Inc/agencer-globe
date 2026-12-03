@@ -4,6 +4,7 @@ import { buildGeometry, closeRing, drawReducer, initialDrawState, measure, type 
 import { useEffect, useRef, useState, useCallback, memo } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import { installTerrainTileProtocol } from '@/lib/terrain-tiles';
+import { armSettledOnce } from '@/lib/map-settled';
 import { createSatelliteLayer, parseColor, type SatPoint } from '@/lib/satellite-layer';
 import { MAP_DEFAULTS, MAP_PALETTE_KEYS, readMapPalette, satColorFor, type MapPalette } from '@/lib/map-palette';
 import { STYLE_EVENT } from '@/lib/style-tokens';
@@ -15,6 +16,12 @@ import LiveNewsPreviews, { type PreviewFeed } from '@/components/LiveNewsPreview
 import { attachTerrain, type TerrainStatus } from '@/lib/map-terrain';
 
 import { applyMapProjection } from '@/lib/map-projection';
+import { routeTileRequest, tileProxyEnabled } from '@/lib/tile-request';
+import { genericLayers, popupLayers, popupLayerIds } from '@/lib/layers-catalog';
+import {
+  paintIds, paintLayerIds, circlePaint, labelLayout, labelPaint, rowsToFeatureCollection,
+} from '@/lib/layer-paint';
+import { popupHtml, type PopupSpec } from '@/lib/layer-popup';
 
 /** The catalogue fields the satellite layer and its popup actually read. */
 interface SatelliteRow {
@@ -37,11 +44,17 @@ interface OsirisMapProps {
   onRightClick?: (coords: { lat: number; lng: number }) => void;
   onViewStateChange?: (vs: { zoom: number; latitude: number }) => void;
   flyToLocation?: { lat: number; lng: number; zoom?: number; ts: number } | null;
+  /** A box to frame, from the control door's fit_bounds verb. */
+  fitBounds?: { bbox: [number, number, number, number]; padding: number; maxZoom: number; ts: number } | null;
   projection?: 'mercator' | 'globe';
   terrainEnabled?: boolean;
   terrainRetry?: number;
   terrainFocus?: number;
   onTerrainStatusChange?: (status: TerrainStatus) => void;
+  /** Once, when the map first SETTLES after its first projection setup: drawn,
+   *  and its resting tilt done (lib/map-settled.ts). The page says the globe is
+   *  ready to its parent then (Dec 3 ride, G1 on a fresh page). */
+  onSettled?: () => void;
 
   mapStyle?: string;
   sweepData?: any;
@@ -81,6 +94,14 @@ interface OsirisMapProps {
   navigating?: boolean;
   /** Corroborated endpoint airports for watched aircraft, keyed by icao24. */
   aircraftAirports?: Record<string, Array<{ icao: string; iata?: string; city?: string; lat: number; lng: number }>>;
+  /** Open this feature's popup. Bumping `ts` re-opens it even for the same id,
+   *  because "show me that pin again" after the operator closed it is a real
+   *  ask and a bare id would be a silent no-op the second time. */
+  openFeature?: { layer: string; id: string; ts: number } | null;
+  /** Which popup is open, reported upward so the page can say so. Called with
+   *  null when it closes — a closed popup still reported as open is exactly the
+   *  kind of false state this whole effort exists to remove. */
+  onFeatureOpen?: (f: { layer: string; id: string; label: string; lat: number; lng: number } | null) => void;
 }
 
 function computeSolarTerminator(): [number, number][] {
@@ -105,11 +126,30 @@ function computeSolarTerminator(): [number, number][] {
 
 const EMPTY_FC = { type: 'FeatureCollection' as const, features: [] };
 
-function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, projection = 'globe', terrainEnabled = false, terrainRetry = 0, terrainFocus = 0, onTerrainStatusChange, mapStyle = 'dark', sweepData, scanTargets = [], demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], drawMode = null, onDrawComplete, onDrawProgress, onDrawCancel, drawCommand = null, onMapCenter, route = null, userLocation = null, followUser = false, onFollowInterrupt, navigating = false, aircraftAirports = {} }: OsirisMapProps) {
+/**
+ * A human label for a reported-open feature.
+ *
+ * The popup's own titleField is preferred — it is what the popup itself
+ * displays as its heading, so it is the honest answer to "which pin is that".
+ * Absent or blank (a row with no title still gets a popup, per popupHtml's own
+ * comment), fall back through the field names generic rows actually use.
+ */
+function popupLabel(props: Record<string, unknown>, spec: PopupSpec): string {
+  const val = props[spec.titleField];
+  if (typeof val === 'string' && val.trim() !== '') return val;
+  for (const key of ['label', 'title', 'name']) {
+    const v = props[key];
+    if (typeof v === 'string' && v.trim() !== '') return v;
+  }
+  return '';
+}
+
+function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, fitBounds = null, projection = 'globe', terrainEnabled = false, terrainRetry = 0, terrainFocus = 0, onTerrainStatusChange, mapStyle = 'dark', sweepData, scanTargets = [], demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], drawMode = null, onDrawComplete, onDrawProgress, onDrawCancel, drawCommand = null, onMapCenter, route = null, userLocation = null, followUser = false, onFollowInterrupt, navigating = false, aircraftAirports = {}, openFeature = null, onFeatureOpen, onSettled }: OsirisMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const [mapReady, setMapReady] = useState(false);
+  const settledArmedRef = useRef(false);
 
   // Do not replay an earlier explicit zoom request after theme/retry remounts.
   const lastTerrainFocus = useRef(terrainFocus);
@@ -248,17 +288,22 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     const baseOptions = {
       container,
       style: styleUrl,
-      center: [25.48, 42.70] as [number, number], zoom: 6.5, minZoom: 1.5, maxZoom: 18,
+      /* THE WHOLE EARTH, and it is the first thing anybody sees. This opened
+         at zoom 6.5 over Bulgaria — a regional view of one country, left over
+         from a demo — and three seconds later the IP autolocate dragged it to
+         the viewer's own city. Neither is what this surface is for: it is a
+         globe an answer gets performed on, so it opens as a globe and waits to
+         be told where to look. 1.8 is just above minZoom, which frames the
+         sphere without clipping it. */
+      center: [10, 20] as [number, number], zoom: 1.8, minZoom: 1.5, maxZoom: 18,
       attributionControl: false as const,
       maxPitch: 85,
-      transformRequest: (url: string) => {
-        // Route all CARTO CDN requests through the internal Next.js proxy API
-        if (url.includes('cartocdn.com')) {
-          const baseUrl = typeof window !== 'undefined' ? window.location.origin : '';
-          return { url: `${baseUrl}/api/proxy-tiles?url=${encodeURIComponent(url)}` };
-        }
-        return { url };
-      },
+      // CARTO tiles: the browser fetches them itself unless NEXT_PUBLIC_TILE_PROXY=1
+      // (CARTO refuses the proxy by name; lib/tile-request.ts says why).
+      transformRequest: (url: string) => routeTileRequest(url, {
+        proxy: tileProxyEnabled(process.env.NEXT_PUBLIC_TILE_PROXY),
+        origin: typeof window !== 'undefined' ? window.location.origin : '',
+      }),
     };
 
     // MapLibre asks for a high-performance WebGL2 context and throws outright if it
@@ -308,7 +353,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       const flightGov = boot.flightGov;
       const flightMil = boot.flightMilitary;
 
-      // Create icons — OSIRIS Unified Palette
+      // Create icons — Unified Palette
       createIcon(map, 'plane-cyan', flightCom, 24);   
       createIcon(map, 'plane-green', flightPriv, 24);   
       createIcon(map, 'plane-pink', flightGov, 24);    
@@ -734,7 +779,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
         'text-offset': [0, 1.5], 'text-allow-overlap': false,
       }, paint: { 'text-color': ['match', ['get','status'], 'DANGER','#D32F2F', 'WARNING','#E65100', '#7E57C2'], 'text-halo-color': '#000', 'text-halo-width': 1 }});
 
-      // ══ OSIRIS SDK — Lattice Intelligence Mesh ══
+      // ══ Intel SDK — Lattice Intelligence Mesh ══
       // Polybolos Style: Delicate, translucent, steel-blue splined mesh
 
       // ── SEA domain (Distinct Solid Lines) ──
@@ -1258,7 +1303,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     });
 
 
-    // ── OSIRIS SDK link click ──
+    // ── Intel SDK link click ──
     const SDK_SOURCE_URLS: Record<string, string> = {
       'AIS Maritime': 'https://www.marinetraffic.com',
       'AIS Stream': 'https://aisstream.io',
@@ -1285,7 +1330,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
             <div><span style="color:#5C5A54;">FROM</span><br/><span style="color:#E8E6E0;">${htmlEsc(p.fromName || 'Origin')}</span></div>
             <div><span style="color:#5C5A54;">TO</span><br/><span style="color:#E8E6E0;">${htmlEsc(p.toName || 'Destination')}</span></div>
             <div><span style="color:#5C5A54;">DOMAIN</span><br/><span style="color:${domainColor};">${p.domain}</span></div>
-            <div><span style="color:#5C5A54;">SOURCE</span><br/><a href="${urlSafe(srcUrl)}" target="_blank" style="color:${domainColor};text-decoration:underline;cursor:pointer;">${htmlEsc(p.source || 'OSIRIS')}</a></div>
+            <div><span style="color:#5C5A54;">SOURCE</span><br/><a href="${urlSafe(srcUrl)}" target="_blank" style="color:${domainColor};text-decoration:underline;cursor:pointer;">${htmlEsc(p.source || 'UNATTRIBUTED')}</a></div>
           </div>
           <a href="${urlSafe(srcUrl)}" target="_blank" style="${linkStyle}color:${domainColor};border:1px solid ${domainColor}40;background:${domainColor}18;display:inline-block;margin-top:4px;">OPEN SOURCE ↗</a>
         </div>`);
@@ -2015,7 +2060,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     setGeo('radiation', activeLayers.radiation && data.radiation ? data.radiation.map((r: any) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [r.lng, r.lat] }, properties: { name: r.name, city: r.city, country: r.country, reading: r.reading, status: r.status, network: r.network } })) : []);
   }, [mapReady, data.radiation, activeLayers.radiation, setGeo]);
 
-  // ══ OSIRIS SDK — Lattice Sensor Mesh ══
+  // ══ Intel SDK — Lattice Sensor Mesh ══
   // Uses real submarine cable data for SEA domain, curated routes for AIR/INTEL
   useEffect(() => {
     if (!mapReady) return;
@@ -2284,7 +2329,10 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     } catch (e) {
       console.warn('Projection switch failed:', e);
     }
-  }, [mapReady, projection, terrainEnabled]);
+    // After the first setup has started its tilt, the map's next idle is the
+    // globe settled: only then may the parent's held verbs move the camera.
+    armSettledOnce(map, settledArmedRef, onSettled);
+  }, [mapReady, projection, terrainEnabled, onSettled]);
 
   // Terrain loads only at regional zooms; globe overview stays inexpensive.
   useEffect(() => {
@@ -2309,8 +2357,31 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
   // Fly-to
   useEffect(() => {
     if (!mapReady || !mapRef.current || !flyToLocation) return;
-    mapRef.current.flyTo({ center: [flyToLocation.lng, flyToLocation.lat], zoom: flyToLocation.zoom ?? 8, duration: 2000 });
+    /* Absent zoom KEEPS THE CURRENT ONE, which is what the control door has
+       always promised its callers (control-door.ts, the fly_to case) and what
+       this line did not do: it defaulted to 8, so "fly there, leave the scale
+       alone" silently re-zoomed every time. The door was right and the
+       renderer was wrong, so the renderer moved. */
+    mapRef.current.flyTo({
+      center: [flyToLocation.lng, flyToLocation.lat],
+      zoom: flyToLocation.zoom ?? mapRef.current.getZoom(),
+      duration: 2000,
+    });
   }, [mapReady, flyToLocation]);
+
+  /* Fit-to-box. The other camera verb, and the one that gets the SCALE right:
+     a box carries its own extent, so a country and one power station inside it
+     frame correctly without the caller guessing a zoom number. Same call the
+     route framing above already makes — one way to fit a box on this map. */
+  useEffect(() => {
+    if (!mapReady || !mapRef.current || !fitBounds) return;
+    const [west, south, east, north] = fitBounds.bbox;
+    mapRef.current.fitBounds([[west, south], [east, north]], {
+      padding: fitBounds.padding,
+      maxZoom: fitBounds.maxZoom,
+      duration: 900,
+    });
+  }, [mapReady, fitBounds]);
 
   // 3D buildings are independent of the elevation renderer.
   useEffect(() => {
@@ -2403,6 +2474,162 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       console.warn('Style switch failed:', e);
     }
   }, [mapReady, mapStyle]);
+
+  /* ── THE GENERIC PAINT PATH ──
+     One effect that draws every catalogue row carrying a paint spec. A layer
+     that opts in needs no addLayer of its own here and no fetch branch in
+     page.tsx: the row is the whole of its wiring.
+
+     Built ALONGSIDE the hand-written layers above, not instead of them. Those
+     are migrated one at a time, and layers-catalog's PAINT_EXEMPT names every
+     live layer still hand-wired together with the reason — so what remains is a
+     test output rather than something a person counts by hand.
+
+     Sources and layers are created lazily here rather than in the style-load
+     block, using the same getSource-or-addSource pattern the ARCGIS and
+     drawn-polygon effects already use. That keeps the whole path additive: no
+     edit to the style-load sequence, and nothing to unpick if a row is removed. */
+  useEffect(() => {
+    if (!mapReady || !mapRef.current) return;
+    const map = mapRef.current;
+
+    for (const row of genericLayers()) {
+      const spec = row.paint;
+      const ids = paintIds(row.id);
+      const on = Boolean(activeLayers[row.id]);
+
+      // An off layer keeps its source and drops its rows, rather than removing
+      // the layers: toggling then costs a setData instead of a rebuild, which
+      // is what the hand-wired layers do too (:1578).
+      // `data` is already loosely typed on this component's props, and
+      // rowsToFeatureCollection takes unknown and validates every row itself,
+      // so nothing here needs a cast to read one key off it.
+      const collection = on ? rowsToFeatureCollection(data?.[spec.dataKey]) : EMPTY_FC;
+
+      const existing = map.getSource(ids.source) as maplibregl.GeoJSONSource | undefined;
+      if (!existing) {
+        map.addSource(ids.source, { type: 'geojson', data: collection as never });
+      } else {
+        existing.setData(collection as never);
+      }
+
+      if (!map.getLayer(ids.circle)) {
+        map.addLayer({
+          id: ids.circle,
+          type: 'circle',
+          source: ids.source,
+          paint: circlePaint(spec) as never,
+        });
+      }
+
+      if (spec.label && !map.getLayer(ids.label)) {
+        map.addLayer({
+          id: ids.label,
+          type: 'symbol',
+          source: ids.source,
+          minzoom: spec.label.minZoom,
+          layout: labelLayout(spec) as never,
+          paint: labelPaint(spec) as never,
+        });
+      }
+
+      setVis(paintLayerIds(row.id, spec), on);
+    }
+  }, [mapReady, data, activeLayers, setVis]);
+
+  /* ── GENERIC POPUP ──
+     Registered ONCE, in its own effect keyed on mapReady alone. It deliberately
+     does not live in the paint effect above: that one re-runs on every data
+     refresh and every layer toggle, so a listener added there would be added
+     again on each pass and the popup would open two, then four, then eight
+     times on one click.
+
+     maplibre takes an array of layer ids, and the array is derived from the
+     catalogue, so a row that gains a popup gains its handler with it and
+     nothing here is edited again. Registering against a layer that does not
+     exist yet is fine — maplibre matches by id at dispatch time, and the paint
+     effect above may not have created it when this runs. */
+  useEffect(() => {
+    if (!mapReady || !mapRef.current) return;
+    const map = mapRef.current;
+
+    const ids = popupLayerIds();
+    if (ids.length === 0) return;
+
+    // Circle layer id -> the catalogue row that owns it, so the handler can
+    // read the spec and the provenance without either being typed twice.
+    const byCircleId = new Map(popupLayers().map(row => [paintIds(row.id).circle, row]));
+
+    const onClick = (e: maplibregl.MapLayerMouseEvent) => {
+      const feature = e.features?.[0];
+      if (!feature) return;
+      const row = byCircleId.get(feature.layer.id);
+      if (!row?.paint.popup) return;
+
+      const props = (feature.properties ?? {}) as Record<string, unknown>;
+      const [lng, lat] = (feature.geometry as GeoJSON.Point).coordinates as [number, number];
+
+      popupRef.current?.remove();
+      const popup = new maplibregl.Popup({ closeButton: true, maxWidth: '360px', offset: 14 })
+        .setLngLat([lng, lat])
+        .setHTML(popupHtml(props, row.paint.popup, { source: row.source, licence: row.licence }))
+        .addTo(map);
+      popupRef.current = popup;
+
+      onFeatureOpen?.({ layer: row.id, id: String(props.id ?? ''), label: popupLabel(props, row.paint.popup), lat, lng });
+      popup.on('close', () => { onFeatureOpen?.(null); });
+    };
+
+    const onEnter = () => { map.getCanvas().style.cursor = 'pointer'; };
+    const onLeave = () => { map.getCanvas().style.cursor = ''; };
+
+    map.on('click', ids, onClick);
+    map.on('mouseenter', ids, onEnter);
+    map.on('mouseleave', ids, onLeave);
+
+    return () => {
+      map.off('click', ids, onClick);
+      map.off('mouseenter', ids, onEnter);
+      map.off('mouseleave', ids, onLeave);
+    };
+  }, [mapReady]);
+
+  /* ── OPEN A PIN BECAUSE SOMETHING ASKED, NOT BECAUSE SOMEBODY CLICKED ──
+     Popups were a click handler and nothing else, so "open that pin" was not a
+     capability this app had — while the brain was telling operators it had done
+     it. This is the other way in.
+
+     THE ROW COMES FROM `data`, NOT FROM queryRenderedFeatures. The camera is
+     usually still moving when a pin is asked for — the brain frames a place and
+     opens a pin in one breath — and a rendered-feature query answers about the
+     viewport as it is RIGHT NOW, which is the wrong question. The rows are the
+     truth whatever the camera is doing. */
+  useEffect(() => {
+    if (!mapReady || !mapRef.current || !openFeature) return;
+    const map = mapRef.current;
+
+    const row = popupLayers().find(r => r.id === openFeature.layer);
+    if (!row?.paint.popup) return;
+
+    const rows = data?.[row.paint.dataKey];
+    const list = Array.isArray(rows) ? rows : [];
+    const match = list.find((r: any) => r && String(r.id) === openFeature.id);
+    if (!match) return;
+
+    const lat = Number(match.lat);
+    const lng = Number(match.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+    popupRef.current?.remove();
+    const popup = new maplibregl.Popup({ closeButton: true, maxWidth: '360px', offset: 14 })
+      .setLngLat([lng, lat])
+      .setHTML(popupHtml(match as Record<string, unknown>, row.paint.popup, { source: row.source, licence: row.licence }))
+      .addTo(map);
+    popupRef.current = popup;
+
+    onFeatureOpen?.({ layer: row.id, id: openFeature.id, label: popupLabel(match as Record<string, unknown>, row.paint.popup), lat, lng });
+    popup.on('close', () => { onFeatureOpen?.(null); });
+  }, [mapReady, openFeature, data, onFeatureOpen]);
 
   // ── DRAWN POLYGONS ──
   useEffect(() => {
@@ -3029,7 +3256,12 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
 
   return (
     <>
-      <div ref={containerRef} className="absolute inset-0 w-full h-full" />
+      {/* The map surface itself is never chrome, so it carries the keep mark
+          against globals.css's default-deny rule. This component returns a
+          FRAGMENT: everything below is a direct child of page.tsx's <main> and
+          is therefore governed by that rule — the zoom pad, the previews and
+          the satellite card are chrome and go down with the rest. */}
+      <div ref={containerRef} data-chrome-keep className="absolute inset-0 w-full h-full" />
       {mapReady && mapRef.current && (
         <CctvPreviews
           mapRef={mapRef}

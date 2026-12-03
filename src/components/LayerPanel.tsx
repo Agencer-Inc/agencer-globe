@@ -9,11 +9,253 @@ import {
 } from 'lucide-react';
 import StyleStudio from './StyleStudio';
 import { TERRAIN_MIN_ZOOM, type TerrainStatus } from '@/lib/map-terrain';
+import { EMPTY_PARAMS, type LayerParams, type ProbeSourceStatus } from '@/lib/probe/params';
+
+/** One row of GET /api/earth/lookup, which is where this list comes from. */
+interface ProbeProviderOption {
+  id: string;
+  geoTier: string;
+  keyless: boolean;
+  credentialPresent: boolean;
+  credentialEnv: string | null;
+  capability: { bbox: boolean; country: boolean; needsTopic: boolean };
+}
+
+/**
+ * The source picker and place box under a parameterised layer.
+ *
+ * COMMITTED ON SUBMIT, NEVER ON KEYSTROKE. Every commit is a question, and for
+ * a metered provider a question is a paid call — typing "Paris" one letter at a
+ * time would be five of them. So the fields hold a local draft and only write
+ * up when the user presses Enter or the button, which is also why it is a form.
+ *
+ * WHY THE SOURCE IS A CHOICE AT ALL. Both front ends used to hardcode `gdelt`:
+ * the catalogue row named it and the tool description told the model to use it
+ * "unless told otherwise", with nothing anywhere to tell it otherwise. Six
+ * providers were wired, keyed and unreachable — and the one that could be
+ * reached was the one that was timing out.
+ */
+function ProbeScopeBox({
+  layerKey,
+  params,
+  setLayerParams,
+  sources,
+  setProbeSources,
+  status,
+}: {
+  layerKey: string;
+  params?: LayerParams;
+  setLayerParams: React.Dispatch<React.SetStateAction<Record<string, LayerParams>>>;
+  /** The source ids currently switched on for this layer. */
+  sources: string[];
+  setProbeSources: React.Dispatch<React.SetStateAction<Record<string, string[]>>>;
+  /** What each source said when it was last asked. */
+  status: Record<string, ProbeSourceStatus>;
+}) {
+  const committed = params ?? EMPTY_PARAMS;
+  const [place, setPlace] = useState(committed.place ?? '');
+  const [topic, setTopic] = useState(committed.topic ?? '');
+  const [options, setOptions] = useState<ProbeProviderOption[] | null>(null);
+
+  /* Ticking a source IS the request to fetch it; there is no second "go".
+     A place or a topic still needs the button below, because typing one letter
+     at a time would otherwise be one paid call per keystroke. */
+  const toggleSource = (id: string) =>
+    setProbeSources(prev => {
+      const on = prev[layerKey] ?? [];
+      return {
+        ...prev,
+        [layerKey]: on.includes(id) ? on.filter(p => p !== id) : [...on, id],
+      };
+    });
+
+  /* WHICH UPSTREAMS EXIST IS THE SERVER'S ANSWER, NOT A LIST TYPED HERE.
+     GET /api/earth/lookup enumerates every provider with its capability and
+     whether its key is present, and spends nothing doing so. A hard-coded list
+     in this file would offer a provider this deployment cannot call and turn a
+     named refusal into a layer that silently stays empty. */
+  useEffect(() => {
+    let alive = true;
+    fetch('/api/earth/lookup')
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => {
+        if (!alive || !d?.providers) return;
+        setOptions(d.providers as ProbeProviderOption[]);
+      })
+      .catch(() => { /* the select falls back to the catalogue default */ });
+    return () => { alive = false; };
+  }, []);
+
+  /* The scope applies to every source that is on. Narrowing is a NEW question
+     for each of them, so it re-asks them all — which is why it waits for a
+     deliberate submit rather than firing per keystroke. */
+  const commit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setLayerParams(prev => ({
+      ...prev,
+      [layerKey]: {
+        ...EMPTY_PARAMS,
+        place: place.trim() || null,
+        topic: topic.trim() || null,
+      },
+    }));
+  };
+
+  const dirty = (place.trim() || null) !== committed.place
+    || (topic.trim() || null) !== committed.topic;
+
+  /** Has an area actually been committed? Scoped sources need one to say anything. */
+  const scoped = Boolean(committed.place || committed.country || committed.bbox);
+
+  return (
+    <form onSubmit={commit} className="pl-[22px] pr-1 pb-2 flex flex-col gap-1">
+      {/* ── THE SOURCES, ONE SWITCH EACH ──
+          Not a dropdown: these are not alternatives. Each is a separate feed
+          with its own key, its own quota and its own idea of where a story is,
+          and the way to find out which of them actually answers is to turn them
+          on one at a time and watch the map. Every one starts OFF, because
+          eight vendors dialled on first paint is eight allowances spent before
+          anybody has seen a pin. */}
+      <div className="flex flex-col gap-[2px]">
+        <span className="text-[8px] font-mono uppercase tracking-wider text-white/30">
+          Sources — world news, one call each
+        </span>
+        {options === null && (
+          <span className="text-[9px] font-mono text-white/30">loading sources…</span>
+        )}
+        {options?.map(o => {
+          const on = sources.includes(o.id);
+          const hasKey = o.keyless || o.credentialPresent;
+
+          /* A SCOPED SOURCE CANNOT ANSWER "THE WORLD".
+             It never says where a story happened, only which area it concerns,
+             so its answer is one marker for the area asked about — and with no
+             area asked about there is nowhere to put it. Measured live:
+             worldnews, newsdata and currents each return rows to a global ask
+             and every row comes back unplaced. Flagged so that is expected
+             rather than discovered, and the row below reports it after the fact
+             in the vendor's own numbers. */
+          const needsPlace = o.geoTier === 'scoped' && !scoped;
+          // serper and newscatcher refuse a topicless call outright.
+          const needsTopic = o.capability.needsTopic && !(committed.topic ?? '').trim();
+
+          /* A WARNING, NEVER A LOCK. These say what a source is likely to do
+             before it is asked — but every one of them is a prediction, and the
+             point of this list is to find out. A source with no key refuses by
+             name and costs nothing; a scoped one returns rows and places none.
+             Both are results worth seeing, and a disabled switch hides them. So
+             the hint is shown and the switch stays live. */
+          const hint = !hasKey ? 'no key' : needsPlace ? 'needs a place' : needsTopic ? 'needs a topic' : '';
+          const st = status[o.id];
+          return (
+            <div key={o.id} className="flex flex-col">
+              <button
+                type="button"
+                onClick={() => toggleSource(o.id)}
+                title={
+                  !hasKey
+                    ? `${o.id} needs ${o.credentialEnv} in .env — switch it on anyway to see the refusal`
+                    : needsPlace
+                      ? `${o.id} filters by an area and never says where a story happened — with no place it returns rows and places none of them`
+                      : needsTopic
+                        ? `${o.id} refuses a call with no topic`
+                        : `${o.id} — ${o.geoTier === 'scoped' ? 'one marker for the area, stories inside' : 'a pin per row'}`
+                }
+                className={`flex items-center gap-1.5 px-1 py-[2px] rounded text-[9px] font-mono text-left transition-colors ${
+                  on ? 'text-cyan-300 bg-cyan-400/10' : 'text-white/55 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                <span className={`w-2 h-2 shrink-0 rounded-[2px] border ${
+                  on ? 'bg-cyan-400 border-cyan-300' : 'border-white/25'
+                }`} />
+                <span className="truncate">{o.id}</span>
+                {o.keyless && <span className="text-white/25 shrink-0">free</span>}
+                {/* The prediction, before it is asked. */}
+                {!on && hint && <span className="text-amber-300/40 shrink-0">{hint}</span>}
+                {on && st?.state === 'loading' && <span className="text-white/35 shrink-0">asking…</span>}
+                {/* Rows RETURNED and rows DRAWN, because for a scoped source
+                    they differ by design and one number alone makes "this API
+                    is broken" and "this API never says where" look the same. */}
+                {on && st?.state === 'ok' && (
+                  <span className={st.drawn > 0 ? 'text-cyan-300/70 shrink-0' : 'text-amber-300/60 shrink-0'}>
+                    {st.drawn}/{st.rows} drawn
+                  </span>
+                )}
+                {on && st?.state === 'error' && (
+                  <span className="text-red-400/70 shrink-0">{st.refusal}</span>
+                )}
+              </button>
+              {/* The vendor's own words, on the row that asked for them. This is
+                  the result of the test, and burying it in a console is the
+                  difference between a source that refused and a quiet world. */}
+              {on && st?.state === 'error' && (
+                <span className="pl-[14px] pr-1 text-[8px] font-mono text-red-300/50 leading-snug break-words">
+                  {st.status ? `${st.status} — ` : ''}{st.detail}
+                </span>
+              )}
+              {on && st?.state === 'ok' && st.rows > 0 && st.drawn === 0 && (
+                <span className="pl-[14px] pr-1 text-[8px] font-mono text-amber-300/50 leading-snug">
+                  answered with {st.rows} row{st.rows === 1 ? '' : 's'} and placed none: it says which area a story
+                  concerns, never where it happened. Name a place to get one marker for that area.
+                </span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <input
+        value={place}
+        onChange={e => setPlace(e.target.value)}
+        placeholder="place — e.g. paris"
+        aria-label="Place to ask about"
+        className="w-full bg-white/[0.04] border border-white/10 rounded px-2 py-1 text-[10px] font-mono text-white/80 placeholder:text-white/25 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/30"
+      />
+      <input
+        value={topic}
+        onChange={e => setTopic(e.target.value)}
+        placeholder="topic (optional)"
+        aria-label="Topic to ask about"
+        className="w-full bg-white/[0.04] border border-white/10 rounded px-2 py-1 text-[10px] font-mono text-white/80 placeholder:text-white/25 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/30"
+      />
+      <button
+        type="submit"
+        disabled={!dirty || sources.length === 0}
+        className="self-start px-2 py-0.5 rounded text-[9px] font-mono uppercase tracking-wider border border-white/10 text-white/60 hover:text-white hover:bg-white/10 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-white/60 transition-colors"
+      >
+        {committed.place || committed.topic ? 'Narrow again' : 'Narrow'}
+      </button>
+      {/* Narrowing costs one call PER source that is on, so the number is said
+          rather than left to be discovered on a bill. */}
+      {sources.length > 0 && (
+        <span className="text-[8px] font-mono text-white/25 leading-snug">
+          {sources.length} source{sources.length === 1 ? '' : 's'} on — narrowing re-asks {sources.length === 1 ? 'it' : 'each of them'}.
+        </span>
+      )}
+      {/* The five hand-typed boxes are the whole geography this server has, and
+          a miss refuses by name rather than guessing a nearest match. Saying so
+          here beats letting someone discover it as an empty layer. Leave the
+          place empty for world news, which is what the sources above pull. */}
+      <span className="text-[8px] font-mono text-white/25 leading-snug">
+        Empty place = the whole world. Named places: paris, tokyo, japan, ankara, istanbul — anything else is refused rather than guessed.
+      </span>
+    </form>
+  );
+}
 
 interface LayerPanelProps {
   data: any;
   activeLayers: any;
   setActiveLayers: React.Dispatch<React.SetStateAction<any>>;
+  /** What each parameterised layer has been asked about. Kept apart from
+   *  activeLayers, which is the control door's vocabulary and stays booleans. */
+  layerParams?: Record<string, LayerParams>;
+  setLayerParams?: React.Dispatch<React.SetStateAction<Record<string, LayerParams>>>;
+  /** Which sources each parameterised layer is pulling from. Empty by default,
+   *  deliberately: every one of them is metered. */
+  probeSources?: Record<string, string[]>;
+  setProbeSources?: React.Dispatch<React.SetStateAction<Record<string, string[]>>>;
+  /** Per layer, per source: what it answered. Rendered on the source's row. */
+  probeStatus?: Record<string, Record<string, ProbeSourceStatus>>;
   isMobile?: boolean;
   theme?: 'core' | 'ghost';
   setTheme?: (theme: 'core' | 'ghost') => void;
@@ -38,6 +280,9 @@ interface LayerDef {
   /** Key of the layer this one modifies. Renders indented beneath it, and reads
    *  as inert while that parent is off — it has nothing to act on. */
   parent?: string;
+  /** Parameterised: renders a place box beneath the toggle. The layer fetches
+   *  nothing until that box is filled in, so switching it on costs nothing. */
+  probe?: boolean;
 }
 
 interface LayerGroupDef {
@@ -50,7 +295,7 @@ interface LayerGroupDef {
 const LAYER_GROUPS: LayerGroupDef[] = [
   {
     label: 'SDK',
-    fullLabel: 'OSIRIS SDK',
+    fullLabel: 'INTEL SDK',
     icon: Network,
     layers: [
       { key: 'sdk_sea', label: 'Maritime Lines', dataKey: 'sdk_entities' },
@@ -106,6 +351,10 @@ const LAYER_GROUPS: LayerGroupDef[] = [
       { key: 'earthquakes', label: 'Earthquakes', dataKey: 'earthquakes' },
       { key: 'fires', label: 'Active Fires', dataKey: 'fires' },
       { key: 'weather', label: 'Severe Weather', dataKey: 'weather_events' },
+      {
+        key: 'nasa_events', label: 'NASA Natural Events', dataKey: 'nasa_events',
+        description: 'Named incidents with their own records — storms, ice, floods, fires.',
+      },
     ],
   },
   {
@@ -116,6 +365,14 @@ const LAYER_GROUPS: LayerGroupDef[] = [
       { key: 'infrastructure', label: 'Nuclear Facilities', dataKey: 'infrastructure' },
       { key: 'global_incidents', label: 'Global Incidents', dataKey: 'gdelt' },
       { key: 'gdelt_events', label: 'GDELT Events', dataKey: 'gdelt_events' },
+      {
+        /* Called NEWS, because that is what somebody looking for it is looking
+           for. It was "Ask About A Place", which describes the mechanism and
+           hides the subject: the operator holding eight news API keys read the
+           whole panel and reported there was no news layer at all. */
+        key: 'news_probe', label: 'News (8 sources)', dataKey: 'news_probe', probe: true,
+        description: 'Switch it on, then pick sources below. Nothing is fetched until you do.',
+      },
     ],
   },
   {
@@ -197,7 +454,7 @@ function SubLayerStem() {
   );
 }
 
-function LayerPanel({ data, activeLayers, setActiveLayers, isMobile, theme = 'core', setTheme, capabilities = {}, terrainStatus = 'idle', onTerrainRetry, onTerrainFocus, on3DModeSelected }: LayerPanelProps) {
+function LayerPanel({ data, activeLayers, setActiveLayers, layerParams, setLayerParams, probeSources, setProbeSources, probeStatus, isMobile, theme = 'core', setTheme, capabilities = {}, terrainStatus = 'idle', onTerrainRetry, onTerrainFocus, on3DModeSelected }: LayerPanelProps) {
   const [hoveredGroup, setHoveredGroup] = useState<string | null>(null);
   /**
    * A pinned group stays open when the pointer leaves. Hover-only flyouts are
@@ -466,8 +723,8 @@ function LayerPanel({ data, activeLayers, setActiveLayers, isMobile, theme = 'co
                         const dormant = !!layer.parent && !activeLayers[layer.parent];
 
                         return (
+                          <div key={layer.key} className="flex flex-col">
                           <button
-                            key={layer.key}
                             onClick={() => toggle(layer.key)}
                             aria-pressed={!!isLayerActive}
                             aria-label={layer.label}
@@ -486,6 +743,19 @@ function LayerPanel({ data, activeLayers, setActiveLayers, isMobile, theme = 'co
                               </span>
                             )}
                           </button>
+                          {/* Outside the button, not inside it: a text field
+                              nested in a button cannot be typed into. */}
+                          {layer.probe && isLayerActive && setLayerParams && setProbeSources && (
+                            <ProbeScopeBox
+                              layerKey={layer.key}
+                              params={layerParams?.[layer.key]}
+                              setLayerParams={setLayerParams}
+                              sources={probeSources?.[layer.key] ?? []}
+                              setProbeSources={setProbeSources}
+                              status={probeStatus?.[layer.key] ?? {}}
+                            />
+                          )}
+                          </div>
                         );
                       })}
                       {group.label === 'DISPLAY' && terrainDetails}

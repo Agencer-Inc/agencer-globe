@@ -40,11 +40,25 @@ export function clearStatsSnapshot() {
 
 /** Counts for the feeds that answered; a feed that failed is simply absent. */
 async function computeStats(origin: string): Promise<Partial<Stats>> {
-  // Fetch all internal APIs in parallel (they have their own Cache-Control TTLs)
+  /* THREE OF THESE CANNOT BE CACHED, AND ASKING ANYWAY IS AN ERROR PER POLL.
+     Next's data cache refuses an entry over 2MB, and these answers are far past
+     it — cctv ~10.6MB, flights ~4.8MB, satellites ~3.7MB. Every `revalidate` on
+     those was a request Next could only decline:
+
+       Failed to set Next.js data cache for .../api/cctv,
+       items over 2MB can not be cached (10652631 bytes)
+
+     once per route per poll, forever. Nothing was ever being cached, so nothing
+     is lost by saying no-store: the routes keep their own Cache-Control TTLs
+     and their own in-process source caches, which is where the saving actually
+     came from. The three small ones keep their revalidate, because for them it
+     works. Stats only ever reads a count off each of these, which is why paying
+     megabytes for it is worth revisiting separately. */
+  const large = { signal: AbortSignal.timeout(20000), cache: 'no-store' } as const;
   const [flightsRes, satsRes, cctvRes, weatherRes, infraRes, gdeltRes] = await Promise.allSettled([
-    fetch(`${origin}/api/flights`, { signal: AbortSignal.timeout(20000), next: { revalidate: 45 } }),
-    fetch(`${origin}/api/satellites`, { signal: AbortSignal.timeout(20000), next: { revalidate: 3600 } }),
-    fetch(`${origin}/api/cctv`, { signal: AbortSignal.timeout(20000), next: { revalidate: 3600 } }),
+    fetch(`${origin}/api/flights`, large),
+    fetch(`${origin}/api/satellites`, large),
+    fetch(`${origin}/api/cctv`, large),
     fetch(`${origin}/api/weather`, { signal: AbortSignal.timeout(20000), next: { revalidate: 300 } }),
     fetch(`${origin}/api/infrastructure`, { signal: AbortSignal.timeout(20000), next: { revalidate: 86400 } }),
     fetch(`${origin}/api/gdelt`, { signal: AbortSignal.timeout(20000), next: { revalidate: 300 } })

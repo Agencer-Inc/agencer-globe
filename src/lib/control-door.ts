@@ -2,16 +2,30 @@
  * OSIRIS — the remote-control door.
  *
  * A parent web app drives this globe without a reload by posting messages at
- * the window. Four verbs: set layers, fly to a coordinate, set the projection,
- * open a camera. Every accepted verb answers with an ack naming what changed;
- * every rejected one answers with a refusal named in words.
+ * the window. Twelve verbs: set layers, fly to a coordinate, fit a bounding
+ * box, set the projection, set the basemap, show or hide the chrome, open a
+ * camera, draw a shape, clear the shapes, set a parameterised layer's inputs,
+ * demand a fresh state report, and open a feature's popup. Every accepted verb
+ * answers with an ack naming what changed; every rejected one answers with a
+ * refusal named in words.
+ *
+ * EVERY VERB HERE PERFORMS. None of them answers a question, and an ack says
+ * what CHANGED rather than what is there — so "how far is that?" and "what is
+ * inside this?" belong to the earth server's doors (api/earth/measure,
+ * api/earth/query) and not to another verb here. Control performs,
+ * query knows; a verb that did both would make the two inseparable.
  *
  * The door is shut unless BOTH hold:
  *   1. the page URL carries the control flag  (?control=1)
  *   2. the sender's origin is on the allowlist (NEXT_PUBLIC_CONTROL_ORIGINS)
  *
  * Nothing here touches React or the DOM except installControlDoor, and nothing
- * here imports from next/server or node:*. The module is isomorphic on purpose:
+ * here imports from next/server or node:*. Its only imports are geo.ts, draw.ts
+ * and earth/places.ts, all three of which are pure and import nothing of their
+ * own — so the draw verb validates against draw.ts's OWN minimums and fit_bounds
+ * against the earth server's OWN box rules, rather than second copies of either,
+ * and without dragging a server into the client bundle.
+ * The module is isomorphic on purpose:
  * next.config.ts reads the same allowlist to build the CSP frame-ancestors
  * header, so the browser's framing policy and this origin check are always the
  * same list.
@@ -32,6 +46,10 @@
  *
  * @see LayerPanel.tsx for the layer vocabulary this validates against.
  */
+
+import { lngLatProblems } from './geo';
+import { minPoints, type DrawMode } from './draw';
+import { bboxProblems, type Bbox } from './earth/places';
 
 /** URL query flag that arms the door. Absent -> no listener is ever installed. */
 export const CONTROL_FLAG = 'control';
@@ -66,9 +84,77 @@ export const LAYER_REQUIREMENTS: Readonly<Record<string, string>> = {
   cf_attacks: 'cloudflare',
 };
 
+/**
+ * Layers `only` DOES NOT GOVERN, because they are how the map LOOKS rather
+ * than what is ON it.
+ *
+ * `only` exists so that "show me the power stations in Poland" draws the power
+ * stations and nothing competing with them. The day/night terminator competes
+ * with nothing — it is shading — and the terrain layers are a rendering mode
+ * the operator chose, not an answer to a previous question. Sweeping them off
+ * with the data cost exactly that on the rig: every brain command silently
+ * turned the night shading off, and no command ever turned it back, so the
+ * setting looked broken rather than overridden.
+ *
+ * They remain fully controllable — `on` and `off` name them like any other
+ * layer, and the panel's own toggles are untouched. What changed is that a
+ * caller narrowing the DATA no longer restyles the map as a side effect.
+ *
+ * Duplicated here rather than imported from layers-catalog.ts for the reason
+ * LAYER_REQUIREMENTS is (:73-77): this module's import list is deliberately
+ * three pure files, and the catalogue drags the paint path with it. The
+ * catalogue's own test pins that every id here is real.
+ */
+export const VIEW_LAYERS: readonly string[] = ['day_night', 'terrain_3d', 'terrain_elevation'];
+
 export type Projection = 'globe' | 'mercator';
 
-export type ControlVerb = 'set_layers' | 'fly_to' | 'set_projection' | 'open_camera';
+/**
+ * The two basemaps the strip offers: the dark cartographic map the app calls
+ * NIGHT MODE, and satellite imagery.
+ *
+ * A SEPARATE VERB FROM set_projection, though the two sit side by side in the
+ * same control strip, because they are different facts about the view:
+ * projection is the SHAPE of the world (a globe or a flat sheet) and the
+ * basemap is what is PAINTED on it. A caller regularly wants one without the
+ * other — satellite imagery on a globe is the common ask — and folding them
+ * into one verb would make every change to either restate both.
+ */
+export type Basemap = 'dark' | 'satellite';
+
+export type ControlVerb =
+  | 'set_layers'
+  | 'fly_to'
+  | 'fit_bounds'
+  | 'set_projection'
+  | 'set_basemap'
+  | 'set_chrome'
+  | 'open_camera'
+  | 'draw_shape'
+  | 'clear_shapes'
+  | 'set_layer_params'
+  | 'report_state'
+  | 'select_feature';
+
+/**
+ * The most vertices one shape may carry.
+ *
+ * MAX_QUEUE bounds how MANY verbs may wait; nothing bounded how big ONE of them
+ * could be. Every drawn shape becomes its own maplibre source plus a fill, a
+ * line and a label layer (OsirisMap.tsx:2408 onward), so an unbounded ring is
+ * an unbounded render and not merely a long array. A circle drawn by hand is 64
+ * vertices (geo.ts:129); this is generous against that by design.
+ */
+export const MAX_SHAPE_POINTS = 512;
+
+/**
+ * The longest place or topic this door will carry.
+ *
+ * A topic is a few words. Anything approaching this is either a mistake or an
+ * attempt to push a payload through a field that is meant to name a subject,
+ * and the layer's own door caps it again on the way out.
+ */
+export const MAX_PARAM_TEXT = 200;
 
 export type RefusalReason =
   | 'origin_not_allowed'
@@ -78,9 +164,14 @@ export type RefusalReason =
   | 'unknown_layer'
   | 'layer_unavailable'
   | 'invalid_coordinates'
+  | 'invalid_bounds'
   | 'invalid_projection'
+  | 'invalid_basemap'
   | 'unknown_camera'
   | 'camera_catalogue_not_ready'
+  | 'invalid_geometry'
+  | 'layer_not_parameterised'
+  | 'invalid_params'
   | 'queue_overflow';
 
 export type Ack =
@@ -102,17 +193,88 @@ export type Ack =
       detail: string;
     };
 
+/**
+ * The most a caller may ask the camera to zoom in when FITTING a box.
+ *
+ * A box can be arbitrarily small — one power station's extent is metres across
+ * — and fitting it exactly would put the camera at street level looking at a
+ * single dot with no context around it. The renderer's own route framing caps
+ * at 15 for the same reason (OsirisMap.tsx:2650), so this door offers the same
+ * ceiling as an option and defaults to it rather than inventing a second rule.
+ */
+export const FIT_MAX_ZOOM = 15;
+
+/** Pixels of breathing room left around a fitted box. The renderer's route
+ *  framing uses 90; a caller may ask for less, never for a negative. */
+export const FIT_PADDING = 90;
+
 export type Command =
   | { verb: 'set_layers'; on: string[]; off: string[] }
+  /** `only` is EXCLUSIVE of on/off and is resolved to them by the door, so the
+   *  React side keeps exactly one way to apply a layer change. See planVerb. */
   | { verb: 'fly_to'; lat: number; lng: number; zoom?: number }
+  | { verb: 'fit_bounds'; bbox: Bbox; padding: number; maxZoom: number }
   | { verb: 'set_projection'; projection: Projection; clearTerrain: boolean }
-  | { verb: 'open_camera'; cameraId: string };
+  | { verb: 'set_basemap'; style: Basemap }
+  | { verb: 'set_chrome'; visible: boolean }
+  | { verb: 'open_camera'; cameraId: string }
+  /**
+   * The SAME shape a human draw produces: a DrawResult in all but name, handed
+   * to toShape() by the React side exactly as onDrawComplete's is. A
+   * brain-drawn shape and a hand-drawn one are then indistinguishable
+   * downstream — to the renderer, the contents sweep, the export and the
+   * tripwires alike — because there is only one path.
+   */
+  | { verb: 'draw_shape'; kind: DrawMode; coords: number[][]; name: string | null }
+  | { verb: 'clear_shapes' }
+  /**
+   * Set what a PARAMETERISED layer is asked about. Carries no data of its own.
+   *
+   * WHY THIS AND NOT A push_features VERB. A verb that handed the globe rows to
+   * draw would let the sender paint coordinates this server never verified,
+   * with provenance supplied by the message rather than read from the
+   * catalogue — the map would be rendering an assertion as though it were data,
+   * and a reader could not tell the two apart. This verb sets a layer's INPUTS,
+   * exactly as set_layers sets its on/off, and the globe then fetches through
+   * its own door and takes its licence from its own catalogue row. Control
+   * performed; query still knows.
+   *
+   * It also means the pane and the sender see identical rows, because there is
+   * one fetch path rather than two that can disagree.
+   */
+  | {
+      verb: 'set_layer_params';
+      layer: string;
+      params: { place: string | null; bbox: Bbox | null; country: string | null; topic: string | null; since: string | null };
+    }
+  /**
+   * Demands a fresh push. Takes no argument and validates nothing.
+   *
+   * PERFORMS A REPORT, DOES NOT ANSWER ONE — see the case in planVerb for why
+   * this is the one line the whole file holds.
+   */
+  | { verb: 'report_state' }
+  /**
+   * Open one feature's popup. This verb OPENS a pin — it performs, exactly
+   * like every other row here, and does not answer what the pin says. The
+   * contents travel out in the state report like everything else (see
+   * report_state), so a reader who wants to know what is inside the popup it
+   * opened asks that door, not this one.
+   */
+  | { verb: 'select_feature'; layer: string; featureId: string };
 
 /** The live state planVerb needs to decide. Read at call time, never closed over. */
 export interface DoorContext {
   /** Every layer id the app actually has. Supplied by the caller so this module
    *  never freezes a catalogue that the app is free to grow (Law 26). */
   knownLayerIds: readonly string[];
+  /**
+   * The subset of those that accept parameters. Supplied the same way and for
+   * the same reason. Absent reads as none, so a deployment that has not wired
+   * any parameterised layer refuses set_layer_params by name rather than
+   * accepting it and silently doing nothing.
+   */
+  parameterisedLayerIds?: readonly string[];
   /** Which server-side capabilities this deployment proved it has. */
   capabilities: Readonly<Record<string, boolean>>;
   /** Camera ids currently loaded. `null` means the catalogue has not arrived —
@@ -132,13 +294,30 @@ export type Decision =
  * True when the page URL carries the control flag.
  *
  * PRESENCE, not truthiness. This used to treat `?control=0` and `?control=false`
- * as shut, which half-armed the system: next.config.ts matches the flag with
- * Next's `has: [{ type: 'query' }]`, which can only test that a parameter is
- * PRESENT. So `?control=0` opened the framing exception while leaving the
- * listener uninstalled — the header policy and the door disagreeing about what
- * armed means. One rule, testable the same way in both places, beats a
- * friendlier-looking flag (Law 32: flags flipped together must fail the same
- * way, or they half-arm).
+ * as shut, which half-armed the system: `?control=0` opened the framing
+ * exception while leaving the listener uninstalled — the header policy and the
+ * door disagreeing about what armed means. One rule, testable the same way in
+ * both places, beats a friendlier-looking flag (Law 32).
+ *
+ * BUT THE TWO HALVES ARE STILL NOT THE SAME TEST, and an earlier version of
+ * this comment claimed they were. It said next.config.ts's
+ * `has: [{ type: 'query' }]` "can only test that a parameter is PRESENT".
+ * Measured against Next 16's matcher, that is FALSE:
+ *
+ *     if (!hasItem.value && value) { ... return true }
+ *     else if (value) { ...regex... }
+ *
+ * BOTH branches require the value to be TRUTHY, so `?control=` — present, empty
+ * — matches NEITHER, falls to the `missing` rule, collects
+ * X-Frame-Options: SAMEORIGIN, and the browser refuses the frame before a line
+ * of this file runs. That is exactly what happened on the rig: the consumer
+ * appended the flag with an empty value, every check on both sides believed
+ * itself satisfied, and the pane sat dead.
+ *
+ * So the rule that actually holds: THIS DOOR arms on presence, and the HEADERS
+ * need a truthy value. A caller must send a non-empty one (`?control=1`) to
+ * satisfy both. A claim about another file's behaviour is a claim about code,
+ * and this one was wrong.
  */
 export function isDoorOpen(search: string): boolean {
   return new URLSearchParams(search).has(CONTROL_FLAG);
@@ -194,7 +373,56 @@ function refusal(
   return { v: PROTOCOL, ok: false, id, verb, refused, detail };
 }
 
-const VERBS: readonly string[] = ['set_layers', 'fly_to', 'set_projection', 'open_camera'];
+const VERBS: readonly string[] = [
+  'set_layers', 'fly_to', 'fit_bounds', 'set_projection', 'set_basemap',
+  'set_chrome', 'open_camera', 'draw_shape', 'clear_shapes', 'set_layer_params',
+  'report_state', 'select_feature',
+];
+
+const DRAW_MODES: readonly DrawMode[] = ['polygon', 'rectangle', 'circle', 'line'];
+
+const isDrawMode = (value: unknown): value is DrawMode =>
+  typeof value === 'string' && (DRAW_MODES as readonly string[]).includes(value);
+
+/**
+ * The rules a geometry from the wire must obey, returned in words.
+ *
+ * Words rather than a boolean, and pinned against shapes built to break each
+ * rule, for the same reason bboxProblems (places.ts:136-143) and
+ * registryProblems (registry.ts:243-249) are: a caller told only "invalid"
+ * cannot fix anything, and a validator nobody proved rejects anything is a
+ * validator that passes everything.
+ *
+ * The per-mode minimums are draw.ts's OWN (minPoints), read rather than
+ * retyped. A polygon needs three points to enclose anything and a line needs
+ * two to go anywhere; a door that accepted fewer would hand the map a shape the
+ * hand-drawn path could never produce, and the two would stop being one path.
+ */
+export function shapeProblems(kind: unknown, coords: unknown): string[] {
+  if (!isDrawMode(kind)) {
+    return [`kind must be one of ${DRAW_MODES.join(', ')}, got ${String(kind)}`];
+  }
+  if (!Array.isArray(coords)) {
+    return ['coords must be an array of [lng, lat] pairs'];
+  }
+
+  const least = minPoints(kind);
+  if (coords.length < least) {
+    return [`a ${kind} needs at least ${least} points, got ${coords.length}`];
+  }
+  if (coords.length > MAX_SHAPE_POINTS) {
+    return [`shape has ${coords.length} points, more than the ${MAX_SHAPE_POINTS} this door draws`];
+  }
+
+  const problems: string[] = [];
+  for (let i = 0; i < coords.length; i++) {
+    // geo.ts owns the per-point rules; the measuring door asks the same
+    // question of its path, and one rule with two copies is one rule that
+    // drifts. It names the vertex, so a long ring says which one was wrong.
+    problems.push(...lngLatProblems(coords[i], `vertex ${i}`));
+  }
+  return problems;
+}
 
 const isVerb = (value: string): value is ControlVerb => VERBS.includes(value);
 
@@ -254,7 +482,7 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
     case 'set_layers': {
       // A non-array `on` used to collapse to [] and be acked ok, so a caller
       // that sent a bare string got "changed nothing" reported as success.
-      for (const field of ['on', 'off'] as const) {
+      for (const field of ['on', 'off', 'only'] as const) {
         if (message[field] !== undefined && !Array.isArray(message[field])) {
           return {
             outcome: 'refuse',
@@ -263,6 +491,66 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
           };
         }
       }
+
+      /* ── `only`: the anti-overload scope ──
+         "Show me the power stations in Poland" means the power stations and
+         NOTHING else, and expressing that with on/off alone would make the
+         caller enumerate the other thirty-three ids — which means the caller
+         would have to KNOW them, and would be wrong the day a layer is added.
+         The vocabulary lives here (ctx.knownLayerIds is the app's live layer
+         state), so the scope belongs here too.
+
+         EXCLUSIVE of on/off, and refused rather than merged, for the reason
+         query.ts:217 refuses `place` alongside `bbox`: two scopes cannot both
+         be the answer, and picking one silently makes the other a no-op the
+         caller is never told about.
+
+         `only: []` is legal and means EVERY LAYER OFF — a bare globe. That is
+         a real request ("clear it"), and an empty array is the honest spelling
+         of it; refusing it would leave no way to ask. */
+      const hasOnly = message.only !== undefined;
+      if (hasOnly && (message.on !== undefined || message.off !== undefined)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'malformed', 'only is exclusive of on/off: two scopes cannot both be the answer'),
+          deliverAck: true,
+        };
+      }
+
+      if (hasOnly) {
+        const unknownOnly = badLayerId(message.only, ctx.knownLayerIds);
+        if (unknownOnly !== null) {
+          return {
+            outcome: 'refuse',
+            ack: refusal(id, name, 'unknown_layer', `no such layer: ${unknownOnly}`),
+            deliverAck: true,
+          };
+        }
+        const wanted = asIdList(message.only);
+        for (const layer of wanted) {
+          const needs = LAYER_REQUIREMENTS[layer];
+          if (needs && !ctx.capabilities[needs]) {
+            return {
+              outcome: 'refuse',
+              ack: refusal(id, name, 'layer_unavailable', `${layer} needs the ${needs} capability, which this deployment has not configured`),
+              deliverAck: true,
+            };
+          }
+        }
+        /* Resolved to on/off HERE rather than handed to the React side as a
+           third mode. The apply path then keeps exactly one way to change a
+           layer, and the ack reports the ids that actually moved rather than
+           the shorthand that was typed — which is what "what changed" means. */
+        const off = ctx.knownLayerIds.filter(
+          (layerId) => !wanted.includes(layerId) && !VIEW_LAYERS.includes(layerId),
+        );
+        return {
+          outcome: 'apply',
+          command: { verb: name, on: wanted, off },
+          ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { only: wanted, on: wanted, off } },
+        };
+      }
+
       const on = asIdList(message.on);
       const off = asIdList(message.off);
       const unknown = badLayerId(message.on, ctx.knownLayerIds) ?? badLayerId(message.off, ctx.knownLayerIds);
@@ -327,6 +615,57 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
       };
     }
 
+    case 'fit_bounds': {
+      /* WHY THIS IS NOT A ZOOM ON fly_to.
+         A caller that knows WHERE a thing is rarely knows how far to zoom to
+         see it: Poland and one power station inside Poland are the same point
+         at two wildly different scales, and fly_to's absent zoom is a fixed
+         number either way. A box carries its own scale, so the camera can be
+         framed correctly without the caller doing trigonometry it has no
+         business doing. The earth server already answers in boxes — a resolved
+         place and a query answer both carry one — so this verb takes exactly
+         what the query door already hands back. */
+      const problems = bboxProblems(message.bbox);
+      if (problems.length) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_bounds', problems.join('; ')),
+          deliverAck: true,
+        };
+      }
+
+      /* Both optional, and BOTH refused when sent wrong rather than clamped.
+         Clamping would ack `ok` for a frame the caller did not ask for, which
+         is the quiet success set_layers had to be fixed for. */
+      const { padding, maxZoom } = message as { padding?: unknown; maxZoom?: unknown };
+      if (padding !== undefined && (typeof padding !== 'number' || !Number.isFinite(padding) || padding < 0)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_bounds', `padding must be a finite number of pixels, 0 or more, got ${String(padding)}`),
+          deliverAck: true,
+        };
+      }
+      if (maxZoom !== undefined && (typeof maxZoom !== 'number' || !Number.isFinite(maxZoom) || maxZoom < 0 || maxZoom > 24)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_bounds', `maxZoom must be a finite number in 0..24, got ${String(maxZoom)}`),
+          deliverAck: true,
+        };
+      }
+
+      const bbox = message.bbox as Bbox;
+      const usePadding = padding === undefined ? FIT_PADDING : padding;
+      const useMaxZoom = maxZoom === undefined ? FIT_MAX_ZOOM : maxZoom;
+      return {
+        outcome: 'apply',
+        command: { verb: name, bbox, padding: usePadding, maxZoom: useMaxZoom },
+        ack: {
+          v: PROTOCOL, ok: true, id, verb: name,
+          changed: { bbox, padding: usePadding, maxZoom: useMaxZoom },
+        },
+      };
+    }
+
     case 'set_projection': {
       const projection = message.projection;
       if (projection !== 'globe' && projection !== 'mercator') {
@@ -344,6 +683,56 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
         outcome: 'apply',
         command: { verb: name, projection, clearTerrain },
         ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { projection, clearTerrain } },
+      };
+    }
+
+    case 'set_basemap': {
+      /* The strip's own two values, spelled as the app spells them: the state
+         behind those buttons is `mapStyle: 'dark' | 'satellite'` and the door
+         does not invent a third word for it. 'dark' is what the UI labels
+         NIGHT MODE.
+
+         Unlike set_projection this has NO consequence to carry: mercator also
+         clears the terrain layers because every other route to it does, while
+         changing what is painted on the map implies nothing about what is
+         drawn over it. So the verb is exactly its argument. */
+      const style = message.style;
+      if (style !== 'dark' && style !== 'satellite') {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_basemap', `basemap is dark or satellite, got ${String(style)}`),
+          deliverAck: true,
+        };
+      }
+      return {
+        outcome: 'apply',
+        command: { verb: name, style },
+        ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { style } },
+      };
+    }
+
+    case 'set_chrome': {
+      /* The panels are the page's own furniture, not its data, so this verb
+         sits beside set_layers rather than inside it: "hide the clutter" and
+         "show only this layer" are different asks and a caller regularly wants
+         one without the other.
+
+         A boolean and nothing else — no 'toggle'. A toggle's result depends on
+         a state the caller cannot see, so two callers racing would each get an
+         ack saying `visible` and disagree about which. An absolute is the only
+         spelling whose ack is true for everyone. */
+      const visible = message.visible;
+      if (typeof visible !== 'boolean') {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'malformed', `set_chrome takes visible: true or false, got ${typeof visible}`),
+          deliverAck: true,
+        };
+      }
+      return {
+        outcome: 'apply',
+        command: { verb: name, visible },
+        ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { visible } },
       };
     }
 
@@ -377,6 +766,222 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
         outcome: 'apply',
         command: { verb: name, cameraId },
         ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { cameraId } },
+      };
+    }
+
+    case 'draw_shape': {
+      const problems = shapeProblems(message.kind, message.coords);
+      if (problems.length) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_geometry', problems.join('; ')),
+          deliverAck: true,
+        };
+      }
+      // A name that is not a string is refused rather than coerced. String(42)
+      // would put "42" on the map and ack it `ok`, which is the same class of
+      // quiet success set_layers had to be fixed for (:255-257).
+      if (message.name !== undefined && typeof message.name !== 'string') {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'malformed', `name must be a string, got ${typeof message.name}`),
+          deliverAck: true,
+        };
+      }
+
+      const kind = message.kind as DrawMode;
+      const coords = message.coords as number[][];
+      const shapeName = typeof message.name === 'string' ? message.name : null;
+
+      return {
+        outcome: 'apply',
+        command: { verb: name, kind, coords, name: shapeName },
+        // What CHANGED, and nothing about what is inside the shape. Answering
+        // "what is in here" is the query door's job; an ack that carried
+        // contents would make the two doors inseparable.
+        ack: {
+          v: PROTOCOL, ok: true, id, verb: name,
+          changed: { kind, points: coords.length, name: shapeName },
+        },
+      };
+    }
+
+    case 'clear_shapes': {
+      // Takes no argument. Clearing ONE shape would need the door to know the
+      // ids the React side generates, which is a DoorContext it does not have
+      // and a fact this verb would then be able to report — so it is a separate
+      // row, not a quiet option on this one.
+      return {
+        outcome: 'apply',
+        command: { verb: name },
+        ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { cleared: 'all' } },
+      };
+    }
+
+    case 'report_state': {
+      /* PERFORMS A REPORT, DOES NOT ANSWER ONE. The ack says the push was
+         ordered; the state itself goes to /api/earth/view, which is where every
+         other reader already looks. A verb that RETURNED the state would make
+         this an asking door, which is the one line this file holds.
+
+         THE FAULT THIS WAS CUT FOR: the pane pushes only when its state
+         CHANGES, so a globe nobody has touched for a minute reports an age past
+         VIEW_STALE_MS and a reader is told to distrust a description that is
+         exactly right. Measured on the rig: reports aged 47s then 67s, the
+         second carrying the distrust warning, on a still globe. */
+      return {
+        outcome: 'apply',
+        command: { verb: name },
+        ack: { v: PROTOCOL, ok: true, id, verb: name, changed: {} },
+      };
+    }
+
+    case 'set_layer_params': {
+      const { layer, params } = message as { layer?: unknown; params?: unknown };
+
+      if (typeof layer !== 'string' || layer.trim() === '') {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'malformed', 'layer must be a non-empty string'),
+          deliverAck: true,
+        };
+      }
+      if (!ctx.knownLayerIds.includes(layer)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'unknown_layer', `this app has no layer called ${layer}`),
+          deliverAck: true,
+        };
+      }
+      /* A layer that takes no parameters is refused BY ITS OWN NAME rather than
+         accepted and ignored. Accepting it would ack `ok` for a frame that
+         changed nothing, which is the quiet success set_layers had to be fixed
+         for. */
+      if (!(ctx.parameterisedLayerIds ?? []).includes(layer)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'layer_not_parameterised', `${layer} does not take parameters`),
+          deliverAck: true,
+        };
+      }
+      if (params === null || typeof params !== 'object' || Array.isArray(params)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_params', 'params must be an object'),
+          deliverAck: true,
+        };
+      }
+
+      const raw = params as Record<string, unknown>;
+      const text = (key: string): string | null | 'bad' => {
+        const value = raw[key];
+        if (value === undefined || value === null || value === '') return null;
+        if (typeof value !== 'string') return 'bad';
+        if (value.length > MAX_PARAM_TEXT) return 'bad';
+        return value;
+      };
+
+      const place = text('place');
+      const topic = text('topic');
+      const since = text('since');
+      const countryRaw = text('country');
+      for (const [key, value] of [['place', place], ['topic', topic], ['since', since], ['country', countryRaw]] as const) {
+        if (value === 'bad') {
+          return {
+            outcome: 'refuse',
+            ack: refusal(id, name, 'invalid_params', `${key} must be a string of at most ${MAX_PARAM_TEXT} characters`),
+            deliverAck: true,
+          };
+        }
+      }
+
+      /* The box is validated by the SAME function fit_bounds uses, so a box
+         this door accepts for framing and a box it accepts for asking can
+         never diverge. */
+      let bbox: Bbox | null = null;
+      if (raw.bbox !== undefined && raw.bbox !== null) {
+        const problems = bboxProblems(raw.bbox);
+        if (problems.length) {
+          return {
+            outcome: 'refuse',
+            ack: refusal(id, name, 'invalid_params', problems.join('; ')),
+            deliverAck: true,
+          };
+        }
+        bbox = raw.bbox as Bbox;
+      }
+
+      /* An ISO 3166-1 alpha-2 code, for the upstreams that filter by country
+         rather than by area. Validated here so a two-letter typo is refused by
+         name instead of becoming a request nobody can explain. */
+      let country: string | null = null;
+      if (countryRaw !== null && countryRaw !== 'bad') {
+        if (!/^[A-Za-z]{2}$/.test(countryRaw)) {
+          return {
+            outcome: 'refuse',
+            ack: refusal(id, name, 'invalid_params', `country must be an ISO 3166-1 alpha-2 code, got ${JSON.stringify(countryRaw)}`),
+            deliverAck: true,
+          };
+        }
+        country = countryRaw.toUpperCase();
+      }
+
+      if (place === null && bbox === null && country === null) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_params', 'name a place, a bbox or a country; a parameterised layer with no scope asks nothing'),
+          deliverAck: true,
+        };
+      }
+
+      const resolved = {
+        place: place as string | null,
+        bbox,
+        country,
+        topic: topic as string | null,
+        since: since as string | null,
+      };
+      return {
+        outcome: 'apply',
+        command: { verb: name, layer, params: resolved },
+        ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { layer, params: resolved } },
+      };
+    }
+
+    case 'select_feature': {
+      /* This door OPENS a pin — it performs, and does not answer what the pin
+         says. The contents travel out in the state report like everything
+         else (see report_state); a verb that answered too would make this an
+         asking door, which report_state's own comment says is the one line
+         this file holds. */
+      const { layer, featureId } = message as { layer?: unknown; featureId?: unknown };
+
+      if (typeof layer !== 'string' || layer.trim() === '') {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'malformed', 'layer must be a non-empty string'),
+          deliverAck: true,
+        };
+      }
+      if (!ctx.knownLayerIds.includes(layer)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'unknown_layer', `this app has no layer called ${layer}`),
+          deliverAck: true,
+        };
+      }
+      if (typeof featureId !== 'string' || featureId.trim() === '') {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'malformed', 'featureId must be a non-empty string'),
+          deliverAck: true,
+        };
+      }
+
+      return {
+        outcome: 'apply',
+        command: { verb: name, layer, featureId },
+        ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { layer, featureId } },
       };
     }
   }
@@ -431,6 +1036,34 @@ export interface DoorOptions {
  * teardown. When the door is shut this installs nothing and returns a no-op, so
  * the caller can bind it unconditionally.
  */
+/**
+ * THE DOOR SAYS WHEN THE GLOBE IS READY (Dec 3 ride, G1 on a fresh page).
+ * The parent opens this frame and posts its first verb at once. Posted before
+ * the door was listening, the verb was lost; applied while the map was still
+ * settling (its first draw, the globe's resting tilt), it was overrun and the
+ * camera was moved off the place. So the parent holds its verbs until it hears
+ * this, and the page says it once the map has SETTLED (lib/map-settled.ts),
+ * not when the door is installed.
+ *
+ * Posted to each allowlisted origin, never '*': the browser delivers only the
+ * copy whose origin matches the parent's, so no stranger hears it. It carries
+ * no `verb`, so a parent that predates it reads it as not an ack and ignores it.
+ * Shut door or unframed page: there is nobody to tell.
+ */
+export const READY_MESSAGE = { v: PROTOCOL, ready: true } as const;
+
+export function announceDoorReady(
+  win: Window,
+  opts: { allowedOrigins: readonly string[]; search?: string },
+): void {
+  if (!isDoorOpen(opts.search ?? win.location?.search ?? '')) return;
+  const parent = win.parent as { postMessage?: (data: unknown, origin: string) => void } | null;
+  if (parent === null || parent === undefined || (parent as unknown) === win) return;
+  for (const origin of opts.allowedOrigins) {
+    try { parent.postMessage?.({ ...READY_MESSAGE }, origin); } catch { /* parent went away */ }
+  }
+}
+
 export function installControlDoor(win: Window, opts: DoorOptions): () => void {
   const search = opts.search ?? win.location?.search ?? '';
   if (!isDoorOpen(search)) return () => { /* door shut: nothing was installed */ };
