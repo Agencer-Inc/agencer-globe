@@ -166,6 +166,42 @@ describe('mergeResults', () => {
     expect(merged).toHaveLength(2);
   });
 
+  // "Lisbon" (Dec 3 ride, G1): Nominatim returns the city and the district
+  // around it, both named "Lisbon", both "Portugal", both a boundary. Downstream
+  // they read as two places alike enough to ask about, and the globe stopped to
+  // ask "which Lisbon?". They are one place at two administrative levels.
+  it('keeps one of the same place at two levels: same name, same context, one box holding the other', () => {
+    const city: GeoResult = {
+      name: 'Lisbon', context: 'Portugal', lat: 38.708, lng: -9.137, kind: 'region',
+      source: 'nominatim', score: 0.76, bbox: [-9.23, 38.69, -9.086, 38.797], bboxSource: 'upstream',
+    };
+    const district: GeoResult = {
+      name: 'Lisbon', context: 'Portugal', lat: 38.995, lng: -9.144, kind: 'region',
+      source: 'nominatim', score: 0.56, bbox: [-9.5, 38.673, -8.782, 39.318], bboxSource: 'upstream',
+    };
+    const iowa: GeoResult = {
+      name: 'Lisbon', context: 'Iowa, United States', lat: 41.921, lng: -91.385, kind: 'city',
+      source: 'photon', bbox: [-91.405, 41.903, -91.376, 41.932], bboxSource: 'upstream',
+    };
+    const merged = mergeResults([iowa], [city, district]);
+    expect(merged.map((r) => `${r.name}|${r.context}|${r.score ?? ''}`)).toEqual([
+      'Lisbon|Portugal|0.76',
+      'Lisbon|Iowa, United States|',
+    ]);
+  });
+
+  it('keeps two levels whose context differs: New York the state and New York the city', () => {
+    const state: GeoResult = {
+      name: 'New York', context: 'United States', lat: 43.15, lng: -75.84, kind: 'region',
+      source: 'nominatim', score: 0.9, bbox: [-79.76, 40.47, -71.78, 45.02], bboxSource: 'upstream',
+    };
+    const city: GeoResult = {
+      name: 'New York', context: 'New York, United States', lat: 40.71, lng: -74.0, kind: 'city',
+      source: 'nominatim', score: 0.8, bbox: [-74.26, 40.47, -73.7, 40.92], bboxSource: 'upstream',
+    };
+    expect(mergeResults([], [state, city])).toHaveLength(2);
+  });
+
   // "heathrow": Photon ranks the Florida town first, Nominatim scores the
   // London airport 0.606 against the town's 0.352.
   it('promotes a globally prominent hit above the primary ordering', () => {

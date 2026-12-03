@@ -184,6 +184,23 @@ export function normalizeNominatim(r: NominatimRow): GeoResult | null {
 const DEDUPE_DEG = 0.001;
 
 /**
+ * One place at two administrative levels (Dec 3 ride, G1): "Lisbon" came back
+ * as the city and as the district around it, the same name in the same
+ * country. Downstream they read as two places alike enough to ask about. When
+ * the names match (the caller checks), the contexts match, and either box holds
+ * the other's point, they are one place: the higher-ranked one is kept. A
+ * differing context keeps both, so New York the state and New York the city
+ * stay two choices.
+ */
+function sameAtTwoLevels(a: GeoResult, b: GeoResult): boolean {
+  if (a.context.toLowerCase() !== b.context.toLowerCase()) return false;
+  const holds = (box: GeoResult['bbox'], p: GeoResult) =>
+    box !== undefined && box[0] <= box[2] &&
+    p.lng >= box[0] && p.lng <= box[2] && p.lat >= box[1] && p.lat <= box[3];
+  return holds(a.bbox, b) || holds(b.bbox, a);
+}
+
+/**
  * Merge provider results, Photon first, dropping anything the other provider
  * already covers at effectively the same coordinate with the same name.
  */
@@ -193,9 +210,9 @@ export function mergeResults(primary: GeoResult[], secondary: GeoResult[], limit
   const isDuplicate = (r: GeoResult) =>
     out.some(
       (o) =>
-        Math.abs(o.lat - r.lat) < DEDUPE_DEG &&
-        Math.abs(o.lng - r.lng) < DEDUPE_DEG &&
-        o.name.toLowerCase() === r.name.toLowerCase(),
+        o.name.toLowerCase() === r.name.toLowerCase() &&
+        ((Math.abs(o.lat - r.lat) < DEDUPE_DEG && Math.abs(o.lng - r.lng) < DEDUPE_DEG) ||
+          sameAtTwoLevels(o, r)),
     );
 
   // A landmark the world knows leads, whichever index found it; everything else
