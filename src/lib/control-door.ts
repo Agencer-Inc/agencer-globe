@@ -1036,6 +1036,34 @@ export interface DoorOptions {
  * teardown. When the door is shut this installs nothing and returns a no-op, so
  * the caller can bind it unconditionally.
  */
+/**
+ * THE DOOR SAYS WHEN THE GLOBE IS READY (Dec 3 ride, G1 on a fresh page).
+ * The parent opens this frame and posts its first verb at once. Posted before
+ * the door was listening, the verb was lost; applied while the map was still
+ * settling (its first draw, the globe's resting tilt), it was overrun and the
+ * camera was moved off the place. So the parent holds its verbs until it hears
+ * this, and the page says it once the map has SETTLED (lib/map-settled.ts),
+ * not when the door is installed.
+ *
+ * Posted to each allowlisted origin, never '*': the browser delivers only the
+ * copy whose origin matches the parent's, so no stranger hears it. It carries
+ * no `verb`, so a parent that predates it reads it as not an ack and ignores it.
+ * Shut door or unframed page: there is nobody to tell.
+ */
+export const READY_MESSAGE = { v: PROTOCOL, ready: true } as const;
+
+export function announceDoorReady(
+  win: Window,
+  opts: { allowedOrigins: readonly string[]; search?: string },
+): void {
+  if (!isDoorOpen(opts.search ?? win.location?.search ?? '')) return;
+  const parent = win.parent as { postMessage?: (data: unknown, origin: string) => void } | null;
+  if (parent === null || parent === undefined || (parent as unknown) === win) return;
+  for (const origin of opts.allowedOrigins) {
+    try { parent.postMessage?.({ ...READY_MESSAGE }, origin); } catch { /* parent went away */ }
+  }
+}
+
 export function installControlDoor(win: Window, opts: DoorOptions): () => void {
   const search = opts.search ?? win.location?.search ?? '';
   if (!isDoorOpen(search)) return () => { /* door shut: nothing was installed */ };

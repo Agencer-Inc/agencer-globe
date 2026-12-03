@@ -17,6 +17,7 @@ import {
   PROTOCOL,
   type Command,
   type DoorContext,
+  announceDoorReady,
   installControlDoor,
   isDoorOpen,
   isOriginAllowed,
@@ -1055,5 +1056,59 @@ describe('set_layer_params: country scope', () => {
   it('counts a country as a scope, so it is no longer scopeless', () => {
     expect(send({ country: 'PL' }).outcome).toBe('apply');
     expect(send({ topic: 'floods' }).ack).toMatchObject({ refused: 'invalid_params' });
+  });
+});
+
+describe('the door says when the globe is ready (Dec 3 ride, G1 on a fresh page)', () => {
+  // On a fresh page the parent opens this frame and posts its first verb in
+  // the same breath. A verb applied while the map is still settling (its first
+  // draw, the globe's resting tilt) was overrun by that settling: the camera
+  // went to the place and was moved off it. The parent holds its verbs until
+  // the door says the globe is ready, and that is said once the map has
+  // settled, not when the door is installed.
+
+  /** A framed window: the real happy-dom window for events, a fake parent to
+   *  catch what is posted out. */
+  const framed = () => {
+    const parent = { postMessage: vi.fn() };
+    const win = new Proxy(window, {
+      get: (t, k) => (k === 'parent' ? parent : Reflect.get(t, k, t)),
+    }) as unknown as Window;
+    return { win, parent };
+  };
+
+  it('installing the door says nothing yet: the map has not settled', () => {
+    const { win, parent } = framed();
+    const stop = installControlDoor(win, {
+      allowedOrigins: [PARENT],
+      readContext: () => ctx(),
+      apply: vi.fn(),
+      search: '?control=1',
+    });
+    expect(parent.postMessage).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('tells its parent it is ready, once per allowed origin, never to "*"', () => {
+    const { win, parent } = framed();
+    announceDoorReady(win, { allowedOrigins: [PARENT, 'http://127.0.0.1:5333'], search: '?control=1' });
+
+    expect(parent.postMessage).toHaveBeenCalledTimes(2);
+    expect(parent.postMessage).toHaveBeenCalledWith({ v: PROTOCOL, ready: true }, PARENT);
+    expect(parent.postMessage).toHaveBeenCalledWith({ v: PROTOCOL, ready: true }, 'http://127.0.0.1:5333');
+    for (const call of parent.postMessage.mock.calls) expect(call[1]).not.toBe('*');
+  });
+
+  it('says nothing when the door is shut', () => {
+    const { win, parent } = framed();
+    announceDoorReady(win, { allowedOrigins: [PARENT], search: '?layers=cctv' });
+    expect(parent.postMessage).not.toHaveBeenCalled();
+  });
+
+  it('says nothing when it is not framed', () => {
+    // Unframed, window.parent is the window itself: there is nobody to tell.
+    const post = vi.spyOn(window, 'postMessage');
+    announceDoorReady(window as unknown as Window, { allowedOrigins: [PARENT], search: '?control=1' });
+    expect(post).not.toHaveBeenCalled();
   });
 });

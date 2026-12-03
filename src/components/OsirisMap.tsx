@@ -4,6 +4,7 @@ import { buildGeometry, closeRing, drawReducer, initialDrawState, measure, type 
 import { useEffect, useRef, useState, useCallback, memo } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import { installTerrainTileProtocol } from '@/lib/terrain-tiles';
+import { armSettledOnce } from '@/lib/map-settled';
 import { createSatelliteLayer, parseColor, type SatPoint } from '@/lib/satellite-layer';
 import { MAP_DEFAULTS, MAP_PALETTE_KEYS, readMapPalette, satColorFor, type MapPalette } from '@/lib/map-palette';
 import { STYLE_EVENT } from '@/lib/style-tokens';
@@ -50,6 +51,10 @@ interface OsirisMapProps {
   terrainRetry?: number;
   terrainFocus?: number;
   onTerrainStatusChange?: (status: TerrainStatus) => void;
+  /** Once, when the map first SETTLES after its first projection setup: drawn,
+   *  and its resting tilt done (lib/map-settled.ts). The page says the globe is
+   *  ready to its parent then (Dec 3 ride, G1 on a fresh page). */
+  onSettled?: () => void;
 
   mapStyle?: string;
   sweepData?: any;
@@ -139,11 +144,12 @@ function popupLabel(props: Record<string, unknown>, spec: PopupSpec): string {
   return '';
 }
 
-function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, fitBounds = null, projection = 'globe', terrainEnabled = false, terrainRetry = 0, terrainFocus = 0, onTerrainStatusChange, mapStyle = 'dark', sweepData, scanTargets = [], demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], drawMode = null, onDrawComplete, onDrawProgress, onDrawCancel, drawCommand = null, onMapCenter, route = null, userLocation = null, followUser = false, onFollowInterrupt, navigating = false, aircraftAirports = {}, openFeature = null, onFeatureOpen }: OsirisMapProps) {
+function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, fitBounds = null, projection = 'globe', terrainEnabled = false, terrainRetry = 0, terrainFocus = 0, onTerrainStatusChange, mapStyle = 'dark', sweepData, scanTargets = [], demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], drawMode = null, onDrawComplete, onDrawProgress, onDrawCancel, drawCommand = null, onMapCenter, route = null, userLocation = null, followUser = false, onFollowInterrupt, navigating = false, aircraftAirports = {}, openFeature = null, onFeatureOpen, onSettled }: OsirisMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const [mapReady, setMapReady] = useState(false);
+  const settledArmedRef = useRef(false);
 
   // Do not replay an earlier explicit zoom request after theme/retry remounts.
   const lastTerrainFocus = useRef(terrainFocus);
@@ -2323,7 +2329,10 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     } catch (e) {
       console.warn('Projection switch failed:', e);
     }
-  }, [mapReady, projection, terrainEnabled]);
+    // After the first setup has started its tilt, the map's next idle is the
+    // globe settled: only then may the parent's held verbs move the camera.
+    armSettledOnce(map, settledArmedRef, onSettled);
+  }, [mapReady, projection, terrainEnabled, onSettled]);
 
   // Terrain loads only at regional zooms; globe overview stays inexpensive.
   useEffect(() => {

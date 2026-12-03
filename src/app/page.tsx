@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Layers, BarChart3, Newspaper, Search, X, Globe, MapPinned, Route, Radar, Satellite, Moon, ExternalLink, AlertTriangle, Activity, Database, Wifi, Play, Network, Crosshair, Bluetooth, Pentagon, Radio , PenLine, PanelsTopLeft } from 'lucide-react';
 import { type TerrainStatus } from '@/lib/map-terrain';
 import { loadCameraCatalog, mergeCameraCatalog } from '@/lib/camera-catalog';
-import { installControlDoor, parseAllowedOrigins, type Command as ControlCommand } from '@/lib/control-door';
+import { announceDoorReady, installControlDoor, parseAllowedOrigins, type Command as ControlCommand } from '@/lib/control-door';
 import { type Bbox } from '@/lib/earth/places';
 import { DEFAULT_ACTIVE_LAYERS, genericLayers } from '@/lib/layers-catalog';
 import { buildPaneReport } from '@/lib/pane-state';
@@ -464,6 +464,13 @@ export default function Dashboard() {
   /* Set once the camera catalogue stops growing. Until then a missing id means
      "not here yet", not "does not exist". */
   const camerasSettled = useRef(false);
+
+  /* The globe is ready for the parent's verbs once the map has settled, not
+     when the door is installed (Dec 3 ride, G1 on a fresh page): the parent
+     holds what it sends until it hears this. OsirisMap calls it once. */
+  const announceGlobeReady = useCallback(() => {
+    announceDoorReady(window, { allowedOrigins: parseAllowedOrigins(process.env.NEXT_PUBLIC_CONTROL_ORIGINS) });
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1387,6 +1394,7 @@ export default function Dashboard() {
       <ErrorBoundary name="Map">
         <OsirisMap 
           key={osirisTheme}
+          onSettled={announceGlobeReady}
           data={data} 
           activeLayers={activeLayers} 
           projection={mapProjection === 'mercator' ? 'mercator' : 'globe'}
