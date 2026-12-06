@@ -505,7 +505,7 @@ Ingested `sdk_<provider>` layers are not catalogue rows, so they are not listed
 here; the query door answers them and its GET names them (`sdkLayers`).
 
 Like the other earth doors it is dark until `NEXT_PUBLIC_EARTH_SERVER=1`. Off,
-it answers 503 with the same body they do:
+it answers 503 with the same body as the query, measure and resolve doors:
 `{"ok":false,"refusal":"disabled","detail":"<names the switch>","timestamp":"<ISO 8601>"}`.
 It answers any caller, like the view and lookup GETs. The row text already
 ships to every browser with the page; `askable` alone comes from the server's
