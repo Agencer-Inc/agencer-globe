@@ -653,6 +653,129 @@ describe('select_feature — opens a pin, does not answer for it', () => {
   });
 });
 
+describe('drop_pin — puts a labelled pin at a place, answers nothing about it', () => {
+  const TOKYO = { lat: 35.6762, lng: 139.6503 };
+  const pin = (over: Record<string, unknown> = {}) =>
+    planVerb(msg({ verb: 'drop_pin', ...TOKYO, ...over }), true, ctx());
+
+  it('applies a well-formed order, and its ack says only what changed', () => {
+    const d = pin({ label: 'Tokyo', pinId: 'tokyo' });
+    if (d.outcome !== 'apply') throw new Error(`expected apply, got ${d.outcome}`);
+    expect(d.command).toEqual({ verb: 'drop_pin', pinId: 'tokyo', ...TOKYO, label: 'Tokyo' });
+    expect(d.ack).toEqual({
+      v: PROTOCOL, ok: true, id: 'r1', verb: 'drop_pin',
+      changed: { pinned: 'tokyo', ...TOKYO },
+    });
+  });
+
+  /* The ack is built before the React side runs, so a pin with no id is named
+     here, from its place: the ack can then say which pin it made, and a second
+     drop on the same place moves that pin rather than stacking another. */
+  it('names a pin sent with no pinId from its place, at five decimals', () => {
+    const first = pin();
+    const again = pin({ label: 'Tokyo again' });
+    const elsewhere = pin({ lat: 48.8566, lng: 2.3522 });
+    if (first.outcome !== 'apply' || again.outcome !== 'apply' || elsewhere.outcome !== 'apply') {
+      throw new Error('expected all three applied');
+    }
+    expect(first.command).toMatchObject({ pinId: 'pin:35.67620,139.65030' });
+    expect(first.ack).toMatchObject({ changed: { pinned: 'pin:35.67620,139.65030' } });
+    expect(again.command).toMatchObject({ pinId: 'pin:35.67620,139.65030' });
+    expect(elsewhere.command).toMatchObject({ pinId: 'pin:48.85660,2.35220' });
+  });
+
+  it('reads a pinId sent as null as absent', () => {
+    expect(pin({ pinId: null }).ack).toMatchObject({ ok: true, changed: { pinned: 'pin:35.67620,139.65030' } });
+  });
+
+  it('reads a missing, null or empty label as no label', () => {
+    for (const over of [{}, { label: null }, { label: '' }]) {
+      const d = pin(over);
+      if (d.outcome !== 'apply') throw new Error(`expected apply for ${JSON.stringify(over)}, got ${d.outcome}`);
+      expect(d.command, JSON.stringify(over)).toMatchObject({ label: null });
+    }
+  });
+
+  it('refuses bad coordinates BY NAME, in words naming the verb', () => {
+    const bad: Record<string, unknown>[] = [
+      { lat: 95 }, { lng: 200 }, { lat: -90.5 }, { lat: Number.NaN }, { lng: Number.POSITIVE_INFINITY },
+      { lat: '35.6762' }, { lat: undefined }, { lng: undefined },
+    ];
+    for (const over of bad) {
+      const d = pin(over);
+      if (d.outcome !== 'refuse') throw new Error(`expected refuse for ${JSON.stringify(over)}, got ${d.outcome}`);
+      expect(d.ack, JSON.stringify(over)).toMatchObject({ ok: false, verb: 'drop_pin', refused: 'invalid_coordinates' });
+      if (d.ack.ok) throw new Error('expected ok: false');
+      expect(d.ack.detail).toMatch(/drop_pin/);
+    }
+  });
+
+  it('accepts the edges of the coordinate range', () => {
+    expect(pin({ lat: 90, lng: -180 }).outcome).toBe('apply');
+    expect(pin({ lat: -90, lng: 180 }).outcome).toBe('apply');
+  });
+
+  it('refuses a label that is not a string, or longer than 200 characters, as malformed', () => {
+    for (const label of [42, true, ['Tokyo'], 'x'.repeat(201)]) {
+      expect(pin({ label }).ack, String(label).slice(0, 20)).toMatchObject({ ok: false, refused: 'malformed' });
+    }
+    expect(pin({ label: 'x'.repeat(200) }).outcome).toBe('apply');
+  });
+
+  it('refuses a pinId that is not a string with something in it, or longer than 200 characters', () => {
+    for (const pinId of [42, '', '   ', { id: 'a' }, 'p'.repeat(201)]) {
+      expect(pin({ pinId }).ack, JSON.stringify(pinId).slice(0, 20)).toMatchObject({ ok: false, refused: 'malformed' });
+    }
+    expect(pin({ pinId: 'p'.repeat(200) }).outcome).toBe('apply');
+  });
+
+  it('is refused from a stranger and never acked, and on a protocol mismatch', () => {
+    const stranger = planVerb(msg({ verb: 'drop_pin', ...TOKYO }), false, ctx());
+    expect(stranger).toMatchObject({ outcome: 'refuse', deliverAck: false, ack: { refused: 'origin_not_allowed' } });
+    const mismatch = planVerb({ v: 99, id: 'r1', verb: 'drop_pin', ...TOKYO }, true, ctx());
+    expect(mismatch).toMatchObject({ outcome: 'refuse', ack: { refused: 'bad_protocol' } });
+  });
+
+  it('PIN DOOR-VERBSET: the verb is reachable, so the unions grew together', () => {
+    expect(planVerb(msg({ verb: 'drop_pin' }), true, ctx()).ack)
+      .not.toMatchObject({ refused: 'unknown_verb' });
+  });
+
+  it('waits in order and is NOT coalesced the way fly_to is', () => {
+    const queue = new ControlQueue();
+    const first: Command = { verb: 'drop_pin', pinId: 'a', lat: 1, lng: 1, label: null };
+    const second: Command = { verb: 'drop_pin', pinId: 'b', lat: 2, lng: 2, label: 'B' };
+    expect(queue.push(first)).toBe(true);
+    expect(queue.push(second)).toBe(true);
+    expect(queue.drain()).toEqual([first, second]);
+  });
+
+  it('reaches apply through a real window, and the parent gets the ack', async () => {
+    const apply = vi.fn();
+    const stop = installControlDoor(window as unknown as Window, {
+      allowedOrigins: [PARENT],
+      readContext: () => ctx(),
+      apply,
+      search: '?control=1',
+    });
+    const source = { postMessage: vi.fn() };
+    const event = new MessageEvent('message', {
+      data: msg({ verb: 'drop_pin', ...TOKYO, label: 'Tokyo', pinId: 'tokyo' }),
+      origin: PARENT,
+    });
+    Object.defineProperty(event, 'source', { value: source });
+    window.dispatchEvent(event);
+
+    await flush();
+    expect(apply).toHaveBeenCalledWith({ verb: 'drop_pin', pinId: 'tokyo', ...TOKYO, label: 'Tokyo' });
+    expect(source.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ ok: true, id: 'r1', verb: 'drop_pin', changed: { pinned: 'tokyo', ...TOKYO } }),
+      PARENT,
+    );
+    stop();
+  });
+});
+
 describe('set_layers only — the anti-overload scope', () => {
   it('turns on exactly what was asked and everything else off', () => {
     const got = planVerb(msg({ verb: 'set_layers', only: ['flights'] }), true, ctx());

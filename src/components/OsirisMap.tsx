@@ -22,6 +22,7 @@ import {
   paintIds, paintLayerIds, circlePaint, labelLayout, labelPaint, rowsToFeatureCollection,
 } from '@/lib/layer-paint';
 import { popupHtml, type PopupSpec } from '@/lib/layer-popup';
+import type { DroppedPin } from '@/lib/control-door';
 
 /** The catalogue fields the satellite layer and its popup actually read. */
 interface SatelliteRow {
@@ -2688,6 +2689,33 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       }
     });
   }, [mapReady, drawnPolygons]);
+
+  // ── DROPPED PINS ──
+  // The control door's drop_pin, kept by the page in its data store as a Map by
+  // id. One source for every pin: an empty Map draws none, so a clear lifts them.
+  const droppedPins: Map<string, DroppedPin> | null = data?.droppedPins instanceof Map ? data.droppedPins : null;
+  useEffect(() => {
+    if (!mapReady || !mapRef.current) return;
+    const map = mapRef.current;
+    const collection = {
+      type: 'FeatureCollection' as const,
+      features: Array.from(droppedPins?.values() ?? []).map(pin => ({
+        type: 'Feature' as const,
+        properties: { id: pin.id, label: pin.label ?? '' },
+        geometry: { type: 'Point' as const, coordinates: [pin.lng, pin.lat] },
+      })),
+    };
+
+    const source = map.getSource('dropped-pins') as maplibregl.GeoJSONSource | undefined;
+    if (source) source.setData(collection);
+    else map.addSource('dropped-pins', { type: 'geojson', data: collection });
+    if (!map.getLayer('dropped-pins-dot')) {
+      map.addLayer({ id: 'dropped-pins-dot', type: 'circle', source: 'dropped-pins', paint: { 'circle-radius': 6, 'circle-color': '#00E5FF', 'circle-stroke-color': '#FFFFFF', 'circle-stroke-width': 2 } });
+    }
+    if (!map.getLayer('dropped-pins-label')) {
+      map.addLayer({ id: 'dropped-pins-label', type: 'symbol', source: 'dropped-pins', layout: { 'text-field': ['get', 'label'], 'text-size': 11, 'text-offset': [0, 1.2], 'text-anchor': 'top', 'text-allow-overlap': true, 'text-ignore-placement': true }, paint: { 'text-color': '#00E5FF', 'text-halo-color': '#000000', 'text-halo-width': 2 } });
+    }
+  }, [mapReady, droppedPins]);
 
   // ── DIRECTIONS ROUTE ──
   useEffect(() => {

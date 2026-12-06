@@ -266,6 +266,7 @@ Post `{ v: 1, id, verb, ... }`. Every field below is required unless marked.
 | `open_camera` | `cameraId: string` | Opens that CCTV feed and flies to it at zoom 13 |
 | `draw_shape` | `kind: "polygon" \| "rectangle" \| "circle" \| "line"`, `coords: [lng, lat][]`, `name` (optional) | Draws the same shape a hand would have drawn |
 | `clear_shapes` | — | Removes every drawn shape and the selection |
+| `drop_pin` | `lat`, `lng`, `label` (optional, at most 200 characters), `pinId` (optional, at most 200 characters) | Puts a labelled pin at that coordinate and acks `{ pinned, lat, lng }`. With no `pinId` the pin is named `pin:<lat>,<lng>` at five decimals, so a second drop with the same id, or on the same place, moves that pin. Listed with the shapes in the state report as kind `pin`; `clear_shapes` lifts it |
 
 `fly_to` takes **coordinates only**. The door does not geocode: resolving a
 place name is a 20-second worst case against an external service, and the

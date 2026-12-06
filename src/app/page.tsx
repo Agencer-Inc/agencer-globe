@@ -546,6 +546,11 @@ export default function Dashboard() {
                panel describing something the map is not showing. */
             setDrawnPolygons([]);
             setSelectedPolygon(null);
+            // The door's clear lifts the pins it dropped as well.
+            if (dataRef.current?.droppedPins instanceof Map && dataRef.current.droppedPins.size > 0) {
+              dataRef.current = { ...dataRef.current, droppedPins: new Map() };
+              setDataVersion(v => v + 1);
+            }
             break;
           case 'report_state':
             // Re-runs the reporting effect, which is the ONE place the body is
@@ -593,6 +598,20 @@ export default function Dashboard() {
                bare id would be a no-op the second time while still being acked. */
             setOpenFeature({ layer: command.layer, id: command.featureId, ts: Date.now() });
             break;
+          case 'drop_pin': {
+            /* Held in the data store the map already reads, as a Map by id: a
+               re-drop replaces the pin and makes it the newest, and a Map is not an
+               array, so the entity count does not take pins for live rows. */
+            const held = dataRef.current?.droppedPins;
+            const pins = new Map<string, { id: string; lat: number; lng: number; label: string | null }>(
+              held instanceof Map ? held : [],
+            );
+            pins.delete(command.pinId);
+            pins.set(command.pinId, { id: command.pinId, lat: command.lat, lng: command.lng, label: command.label });
+            dataRef.current = { ...dataRef.current, droppedPins: pins };
+            setDataVersion(v => v + 1);
+            break;
+          }
         }
       },
     });
@@ -1162,7 +1181,14 @@ export default function Dashboard() {
             terrainFocus, terrainStatus,
           },
           shapes: {
-            drawn: drawnPolygons.map(s => ({ id: s.id, name: s.name, kind: s.kind })),
+            drawn: [
+              ...drawnPolygons.map(s => ({ id: s.id, name: s.name, kind: s.kind })),
+              // Dropped pins are annotations too, newest first as the shapes are.
+              ...(dataRef.current?.droppedPins instanceof Map
+                ? [...dataRef.current.droppedPins.values()].reverse()
+                    .map((p: { id: string; label: string | null }) => ({ id: p.id, name: p.label ?? '', kind: 'pin' }))
+                : []),
+            ],
             selected: selectedPolygon,
             drawMode,
           },
