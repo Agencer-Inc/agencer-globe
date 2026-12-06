@@ -488,6 +488,38 @@ data licence is resolved on this leg, including the Global Energy Monitor terms
 that must be read before any GEM data lands. That reading is 313-24 and it has
 not happened.
 
+### The list of layers, served
+
+`GET /api/earth/catalog` serves one row per layer in `layers-catalog.ts`, in
+catalogue order, so a caller reads one list instead of keeping its own copy. A
+layer added to the catalogue appears here with no change to the route.
+
+The answer is `{"ok":true,"layers":[<one row per layer>],"timestamp":"<ISO 8601>"}`,
+and one row reads:
+
+```json
+{"id":"earthquakes","name":"Earthquakes","words":"Seismic events of magnitude 2.5 and above from the past 24 hours.","status":"live","askable":true,"needsKey":false}
+```
+
+| field | read from |
+|---|---|
+| `id`, `name`, `words`, `status` | the catalogue row, verbatim; `status` takes the `SourceStatus` values in `layers-catalog.ts` |
+| `askable` | whether the query door's registry fetches the layer (`src/lib/earth/registry.ts`). It does not cover the lookup door (`/api/earth/lookup`), whose providers answer `news_probe` and `gdelt_events` |
+| `needsKey` | whether the row names a key variable (`credentialEnv`), true or false only. It does not say whether this server has the key, and the variable's name and its value are never served |
+
+Ingested `sdk_<provider>` layers are not catalogue rows, so they are not listed
+here; the query door answers them and its GET names them (`sdkLayers`).
+
+Like the other earth doors it is dark until `NEXT_PUBLIC_EARTH_SERVER=1`. Off,
+it answers 503 with the same body as the query, measure and resolve doors:
+`{"ok":false,"refusal":"disabled","detail":"<names the switch>","timestamp":"<ISO 8601>"}`.
+It answers any caller, like the view and lookup GETs. The row text already
+ships to every browser with the page; `askable` alone comes from the server's
+registry, which the query door's GET keeps behind its caller header along with
+the rest of its inventory. It is safe to serve here: one boolean per layer, with
+no key, value or row data in it, and that header is a name the caller declares
+itself, so it would guard nothing.
+
 ---
 
 ## License
