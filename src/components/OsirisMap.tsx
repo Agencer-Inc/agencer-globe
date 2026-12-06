@@ -16,6 +16,7 @@ import LiveNewsPreviews, { type PreviewFeed } from '@/components/LiveNewsPreview
 import { attachTerrain, type TerrainStatus } from '@/lib/map-terrain';
 
 import { applyMapProjection } from '@/lib/map-projection';
+import { lookFromAddress } from '@/lib/look';
 import { routeTileRequest, tileProxyEnabled } from '@/lib/tile-request';
 import { genericLayers, popupLayers, popupLayerIds } from '@/lib/layers-catalog';
 import {
@@ -2309,19 +2310,13 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       const configureSky = projectionChanged || !containerRef.current?.dataset.mapProjection;
       if (containerRef.current) containerRef.current.dataset.mapProjection = projection;
       if (projection === 'globe') {
+        const look = lookFromAddress(window.location.search);
         // The overview globe's resting tilt, which used to be the initial
         // pitch. Only on a real projection change, so toggling terrain never
         // re-tilts a camera the user has already placed.
-        if (configureSky && map.getPitch() < 0.5) map.easeTo({ pitch: 20, duration: 1200 });
+        if (configureSky && map.getPitch() < 0.5) map.easeTo({ pitch: look.restingPitch, duration: 1200 });
         try {
-          if (configureSky) map.setSky({
-            'sky-color': '#04040A',
-            'sky-horizon-blend': 0.5,
-            'horizon-color': '#0a0a1a',
-            'horizon-fog-blend': 0.3,
-            'fog-color': '#04040A',
-            'fog-ground-blend': 0.9,
-          });
+          if (configureSky) map.setSky(look.sky);
         } catch (e) { console.warn('[OSIRIS] Suppressed error:', e instanceof Error ? e.message : e); }
       } else {
         if (map.getPitch() > 0.5) map.easeTo({ pitch: 0, duration: 350 });
