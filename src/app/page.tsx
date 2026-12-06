@@ -1382,6 +1382,8 @@ export default function Dashboard() {
           matches direct children of <main>, and a wrapper would be one more
           element to keep in step with this one. */}
       <button
+        // The hologram look leaves the mark off, so on the tube the toggle hides with
+        // the panels; the L key or the door's set_chrome brings both back.
         data-chrome-keep={look.toggleKeep}
         onClick={() => setChromeVisible(v => !v)}
         title={chromeVisible ? 'Hide the panels (L)' : 'Show the panels (L)'}
