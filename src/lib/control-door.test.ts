@@ -740,7 +740,7 @@ describe('drop_pin — puts a labelled pin at a place, answers nothing about it'
     const fresh = planVerb(msg({ verb: 'drop_pin', ...TOKYO, pinId: 'new-one' }), true, full);
     expect(fresh).toMatchObject({ outcome: 'refuse', deliverAck: true, ack: { ok: false, verb: 'drop_pin', refused: 'too_many_pins' } });
     if (fresh.outcome !== 'refuse' || fresh.ack.ok) throw new Error('expected a refusal');
-    expect(fresh.ack.detail).toContain(String(MAX_PINS));
+    expect(fresh.ack.detail).toContain(`holds ${MAX_PINS} pins and takes at most ${MAX_PINS}`);
 
     // A held id, or a place that already holds a pin, moves that pin: never new.
     expect(planVerb(msg({ verb: 'drop_pin', lat: 1, lng: 1, pinId: 'p0' }), true, full).outcome).toBe('apply');

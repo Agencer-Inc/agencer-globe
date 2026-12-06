@@ -1045,7 +1045,7 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
       if (!ctx.pinIds.has(pinned) && ctx.pinIds.size >= MAX_PINS) {
         return {
           outcome: 'refuse',
-          ack: refusal(id, name, 'too_many_pins', `the globe already holds ${MAX_PINS} pins; drop on a held pinId to move one, or clear_shapes lifts them all`),
+          ack: refusal(id, name, 'too_many_pins', `the globe holds ${ctx.pinIds.size} pins and takes at most ${MAX_PINS}; drop on a held pinId to move one, or clear_shapes lifts them all`),
           deliverAck: true,
         };
       }
