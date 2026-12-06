@@ -510,7 +510,9 @@ it answers 503 with the same body they do:
 It answers any caller, like the view and lookup GETs. The row text already
 ships to every browser with the page; `askable` alone comes from the server's
 registry, which the query door's GET keeps behind its caller header along with
-the rest of its inventory.
+the rest of its inventory. It is safe to serve here: one boolean per layer, with
+no key, value or row data in it, and that header is a name the caller declares
+itself, so it would guard nothing.
 
 ---
 

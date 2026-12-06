@@ -9,9 +9,9 @@ import { OSIRIS_LAYERS } from '@/lib/layers-catalog';
  */
 
 /**
- * Answers any caller, like the view and lookup GETs: the row text already ships to every
- * browser with the page, and askable adds which layers the query door fetches. Dark
- * behind the same switch as the other doors.
+ * Answers any caller. Row text already ships with the page; askable comes from the server's
+ * registry but is safe to serve: one boolean per layer with no key, value or row data, and a
+ * caller header is self-declared, so it would guard nothing. Dark behind the earth switch.
  */
 export async function GET() {
   if (!earthServerEnabled()) {
