@@ -164,6 +164,13 @@ export interface OsirisRow extends CatalogRow {
   kind: 'osiris';
   id: LayerId;
   doorKey: LayerId;
+  /** What a person calls this layer, in a few words. No two rows share one. */
+  name: string;
+  /**
+   * The env var a layer route needs before this layer can show its data, by NAME
+   * only, and null when it needs none. Doors serve whether a key is needed, never this.
+   */
+  credentialEnv: string | null;
   /**
    * The app route this layer's rows come from, when the generic path fetches
    * it. Absent means page.tsx still fetches it in its own hand-written branch.
@@ -382,6 +389,7 @@ const TLE_CADENCE = 'Fetched once per session and never re-polled; positions are
 export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   {
     id: 'flights', kind: 'osiris', doorKey: 'flights', status: 'live',
+    name: 'Commercial flights', credentialEnv: null,
     words: 'Commercial airliners currently in the air, from crowd-sourced ADS-B receivers.',
     source: ADSB,
     cadence: 'Once when the layer opens, then every 5 minutes (page.tsx:832).',
@@ -389,6 +397,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'private', kind: 'osiris', doorKey: 'private', status: 'live',
+    name: 'Private aircraft', credentialEnv: null,
     words: 'Privately registered aircraft, split out of the same ADS-B feed as commercial traffic.',
     source: ADSB,
     cadence: 'Once when the layer opens, then every 5 minutes (page.tsx:832).',
@@ -396,6 +405,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'jets', kind: 'osiris', doorKey: 'jets', status: 'live',
+    name: 'Private jets', credentialEnv: null,
     words: 'Business jets, split out of the same ADS-B feed by aircraft type.',
     source: ADSB,
     cadence: 'Once when the layer opens, then every 5 minutes (page.tsx:832).',
@@ -403,6 +413,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'military', kind: 'osiris', doorKey: 'military', status: 'live',
+    name: 'Military aircraft', credentialEnv: null,
     words: 'Aircraft carrying military identifiers, split out of the same ADS-B feed.',
     source: ADSB,
     cadence: 'Once when the layer opens, then every 5 minutes (page.tsx:832).',
@@ -410,6 +421,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'maritime', kind: 'osiris', doorKey: 'maritime', status: 'live',
+    name: 'Ships and ports', credentialEnv: 'AIS_API_KEY',
     words: 'Vessels under way, drawn together with the world major ports and chokepoints.',
     source: 'aisstream.io for the vessels. The ports and chokepoints are NOT a feed: they are a hand-written constant in this repo (api/maritime/route.ts:9) with no upstream and no licence on any row.',
     cadence: 'Once when the layer opens, then every 10 seconds (page.tsx:842).',
@@ -417,36 +429,43 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'satellites', kind: 'osiris', doorKey: 'satellites', status: 'live',
+    name: 'All satellites', credentialEnv: null,
     words: 'Every tracked satellite in orbit, positioned from published orbital elements.',
     source: TLE, cadence: TLE_CADENCE, licence: LICENCE_NOT_READ, sourceUrl: TLE_URL,
   },
   {
     id: 'sat_comms', kind: 'osiris', doorKey: 'sat_comms', status: 'live',
+    name: 'Communications satellites', credentialEnv: null,
     words: 'Communications satellites including Starlink, classified by name from the same element set.',
     source: TLE, cadence: TLE_CADENCE, licence: LICENCE_NOT_READ, sourceUrl: TLE_URL,
   },
   {
     id: 'sat_military', kind: 'osiris', doorKey: 'sat_military', status: 'live',
+    name: 'Military satellites', credentialEnv: null,
     words: 'Military and intelligence satellites, classified by name from the same element set.',
     source: TLE, cadence: TLE_CADENCE, licence: LICENCE_NOT_READ, sourceUrl: TLE_URL,
   },
   {
     id: 'sat_navigation', kind: 'osiris', doorKey: 'sat_navigation', status: 'live',
+    name: 'Navigation satellites', credentialEnv: null,
     words: 'Navigation constellations such as GPS and Galileo, from the same element set.',
     source: TLE, cadence: TLE_CADENCE, licence: LICENCE_NOT_READ, sourceUrl: TLE_URL,
   },
   {
     id: 'sat_earth', kind: 'osiris', doorKey: 'sat_earth', status: 'live',
+    name: 'Earth observation satellites', credentialEnv: null,
     words: 'Earth-observation satellites, classified by name from the same element set.',
     source: TLE, cadence: TLE_CADENCE, licence: LICENCE_NOT_READ, sourceUrl: TLE_URL,
   },
   {
     id: 'sat_science', kind: 'osiris', doorKey: 'sat_science', status: 'live',
+    name: 'Space stations and telescopes', credentialEnv: null,
     words: 'Crewed stations and science platforms, classified by name from the same element set.',
     source: TLE, cadence: TLE_CADENCE, licence: LICENCE_NOT_READ, sourceUrl: TLE_URL,
   },
   {
     id: 'balloons', kind: 'osiris', doorKey: 'balloons', status: 'dead',
+    name: 'High-altitude balloons', credentialEnv: null,
     words: 'High-altitude balloons, wired into the app but never delivered by anything.',
     source: 'None. page.tsx:747 fetches /api/balloons when the layer opens and page.tsx:836 re-fetches it every 5 minutes, and src/app/api/balloons does not exist. The door accepts this layer and the layer panel has no toggle for it.',
     cadence: 'Requested every 5 minutes while the layer is on. Nothing answers.',
@@ -455,6 +474,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'cctv', kind: 'osiris', doorKey: 'cctv', status: 'live',
+    name: 'CCTV cameras', credentialEnv: null,
     words: 'Public road and city webcams, gathered per country and loaded in batches.',
     source: 'National road-authority camera feeds, collected per country in api/cctv/ (ASFINAG for Austria, Rijkswaterstaat for the Netherlands, plus Bulgaria, Greece and Serbia).',
     cadence: 'Loaded progressively in regional batches, three attempts with backoff (camera-catalog.ts:45).',
@@ -462,6 +482,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'cctv_previews', kind: 'osiris', doorKey: 'cctv_previews', status: 'render_only',
+    name: 'Camera previews', credentialEnv: null,
     words: 'Draws a live preview tile over each camera dot instead of a plain marker.',
     source: 'No source of its own. It is a drawing mode over the cctv layer, declared with an empty dataKey at LayerPanel.tsx:97.',
     cadence: 'Redraws with the cctv layer it sits on top of.',
@@ -470,6 +491,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'live_news', kind: 'osiris', doorKey: 'live_news', status: 'unsourced',
+    name: 'Live news channels', credentialEnv: null,
     words: 'Round-the-clock news broadcasts pinned to the city each one comes from.',
     source: 'A hand-written list of YouTube channel URLs in this repo (api/live-news/route.ts:15 onward), each flagged for whether the broadcaster permits embedding. No upstream directory is consulted.',
     cadence: 'Read once when the layer opens. The list only changes when someone edits the file.',
@@ -478,6 +500,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'earthquakes', kind: 'osiris', doorKey: 'earthquakes', status: 'live',
+    name: 'Earthquakes', credentialEnv: null,
     words: 'Seismic events of magnitude 2.5 and above from the past 24 hours.',
     source: 'The USGS earthquake feed, no API key required (api/earthquakes/route.ts:11).',
     cadence: 'Every 15 minutes, and only while the tab is visible (page.tsx:684).',
@@ -486,6 +509,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'fires', kind: 'osiris', doorKey: 'fires', status: 'live',
+    name: 'Active fires', credentialEnv: null,
     words: 'Active wildfire detections from orbit, plus currently erupting volcanoes.',
     source: 'NASA FIRMS VIIRS and MODIS 24-hour active fire products, with NASA EONET for volcanoes (api/fires/route.ts:18, :44).',
     cadence: 'Read once when the layer opens. The upstream products cover a rolling 24 hours.',
@@ -494,6 +518,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'weather', kind: 'osiris', doorKey: 'weather', status: 'live',
+    name: 'Severe weather', credentialEnv: null,
     words: 'Severe weather events worldwide, from storms and floods to droughts.',
     source: 'NASA EONET and the US NWS alert feed, plus GDACS. NOTE: this is the SECOND consumer of the GDACS RSS feed in this app; api/gdelt/route.ts:29 fetches the same URL for global_incidents. This route deliberately drops the earthquake and wildfire types because other layers already carry them (api/weather/route.ts:84).',
     cadence: 'Read once when the layer opens.',
@@ -501,6 +526,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'radiation', kind: 'osiris', doorKey: 'radiation', status: 'dead',
+    name: 'Radiation monitors', credentialEnv: null,
     words: 'Environmental radiation monitoring stations, wired into the app but never delivered.',
     source: 'None. page.tsx:752 fetches /api/radiation when the layer opens and page.tsx:839 re-fetches it every 5 minutes, and src/app/api/radiation does not exist. The door accepts this layer and the layer panel has no toggle for it.',
     cadence: 'Requested every 5 minutes while the layer is on. Nothing answers.',
@@ -509,6 +535,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'infrastructure', kind: 'osiris', doorKey: 'infrastructure', status: 'unsourced',
+    name: 'Nuclear facilities', credentialEnv: null,
     words: 'Nuclear power stations and research reactors, with their operator and status.',
     source: 'NOT a feed: a hand-written constant in this repo (api/infrastructure/route.ts:35 onward). Individual rows carry a Wikipedia link, and the seven Dutch installations are annotated as ANVS-licensed (:28), but there is no upstream dataset behind any of it.',
     cadence: 'Read once when the layer opens. The list only changes when someone edits the file.',
@@ -540,6 +567,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
      * misattribute every plant on the map.
      */
     id: 'power_plants', kind: 'osiris', doorKey: 'power_plants', status: 'live',
+    name: 'Power plants', credentialEnv: null,
     /**
      * THE FIRST LAYER ON THE GENERIC PAINT PATH. It has no hand-written branch
      * in page.tsx and no hand-written addLayer in OsirisMap: the two fields
@@ -594,6 +622,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'global_incidents', kind: 'osiris', doorKey: 'global_incidents', status: 'live',
+    name: 'Global incidents', credentialEnv: null,
     words: 'Disaster alerts worldwide, despite the route that serves them being called gdelt.',
     source: 'The GDACS disaster RSS feed (api/gdelt/route.ts:29). NOTE: the route name is misleading and api/gdelt-events/route.ts:11 says so out loud. This is the FIRST of two consumers of the same GDACS URL; the weather layer fetches it again at api/weather/route.ts:159.',
     cadence: 'Read once when the layer opens.',
@@ -601,6 +630,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'war_alerts', kind: 'osiris', doorKey: 'war_alerts', status: 'dead',
+    name: 'War alerts', credentialEnv: null,
     words: 'Nothing. This layer id exists and no code anywhere reads it.',
     source: 'None. No component, effect or route reads this id: its only appearances in src/ are its own boot default and this catalogue row. Nothing fetches it, nothing draws it, and the layer panel has no toggle for it, yet the control door accepts it and acks a change that cannot happen.',
     cadence: 'Never. There is nothing to refresh.',
@@ -609,6 +639,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'day_night', kind: 'osiris', doorKey: 'day_night', status: 'render_only',
+    name: 'Day and night', credentialEnv: null,
     words: 'Shades the half of the globe currently in darkness.',
     source: 'No source. The terminator is computed from the clock, declared with an empty dataKey at LayerPanel.tsx:144.',
     cadence: 'Recomputed as the clock moves. Nothing is fetched.',
@@ -617,6 +648,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'cables', kind: 'osiris', doorKey: 'cables', status: 'unsourced',
+    name: 'Submarine cables', credentialEnv: null,
     words: 'Submarine communications cables drawn as routes across the sea floor.',
     source: 'A GeoJSON file committed to this repo at public/data/submarine-cables.json. It is served as a static asset, not fetched from anywhere, and nothing records where it came from.',
     cadence: 'Read once when the layer opens. The file only changes when someone commits a new one.',
@@ -624,6 +656,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'sdk_sea', kind: 'osiris', doorKey: 'sdk_sea', status: 'render_only',
+    name: 'Sea mesh', credentialEnv: null,
     words: 'Draws the sea domain of the intelligence-fusion mesh as lines between vessels.',
     source: 'No source of its own. It derives from the maritime layer that is already loaded (page.tsx:928 onward) and draws lines only, deliberately not duplicating the markers.',
     cadence: 'Redrawn whenever the maritime data underneath it changes.',
@@ -632,6 +665,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'sdk_air', kind: 'osiris', doorKey: 'sdk_air', status: 'render_only',
+    name: 'Air mesh', credentialEnv: null,
     words: 'Draws the air domain of the same mesh from flights already on the map.',
     source: 'No source of its own. It samples the flight layers already loaded (page.tsx:928 onward) and draws lines only. The layer panel has no toggle for it.',
     cadence: 'Redrawn whenever the flight data underneath it changes.',
@@ -640,6 +674,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'sdk_naval', kind: 'osiris', doorKey: 'sdk_naval', status: 'render_only',
+    name: 'Naval mesh', credentialEnv: null,
     words: 'Draws the naval domain of the same mesh from vessels already on the map.',
     source: 'No source of its own. It derives from the maritime layer already loaded (page.tsx:928 onward) and draws lines only. The layer panel has no toggle for it.',
     cadence: 'Redrawn whenever the maritime data underneath it changes.',
@@ -648,6 +683,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'terrain_3d', kind: 'osiris', doorKey: 'terrain_3d', status: 'render_only',
+    name: '3D buildings', credentialEnv: null,
     words: 'Extrudes building footprints into blocks once you are zoomed in past 14.5.',
     source: 'No data layer of its own. It switches on building extrusion in the basemap style, declared with an empty dataKey at LayerPanel.tsx:145.',
     cadence: 'Redrawn as you move the camera. Nothing is polled.',
@@ -656,6 +692,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'terrain_elevation', kind: 'osiris', doorKey: 'terrain_elevation', status: 'live',
+    name: '3D terrain', credentialEnv: null,
     words: 'Raises mountains into real relief using elevation tiles, near the camera only.',
     source: 'Terrarium elevation tiles from the AWS elevation-tiles-prod bucket (terrain-tiles.ts:6). The app already surfaces the credits link in the layer panel.',
     cadence: 'Tiles are fetched and cached as you move, only after the camera stops.',
@@ -664,6 +701,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'malware', kind: 'osiris', doorKey: 'malware', status: 'live',
+    name: 'Live malware', credentialEnv: null,
     words: 'Hosts newly reported as serving malware, placed where they are hosted.',
     source: 'The abuse.ch URLhaus recent-URLs feed (malware-live.ts:84), pushed to the browser over server-sent events rather than polled.',
     cadence: 'Pushed as URLhaus reports it, so there is no client poll interval at all.',
@@ -671,6 +709,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'cyber_attacks', kind: 'osiris', doorKey: 'cyber_attacks', status: 'live',
+    name: 'Cyber attacks', credentialEnv: null,
     words: 'Animated arcs from an attributed origin region to a live command-and-control server.',
     source: 'The abuse.ch Feodo Tracker IP blocklist for the destinations (api/cyber-attacks/route.ts:73). The origin end of each arc is NOT measured: it is a family-to-region guess from a lookup table in that route.',
     cadence: 'Once when the layer opens, then every 10 seconds (page.tsx:845).',
@@ -678,6 +717,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'gdelt_events', kind: 'osiris', doorKey: 'gdelt_events', status: 'live',
+    name: 'GDELT events', credentialEnv: null,
     words: 'Geocoded world news events from the GDELT project, the real one.',
     source: 'The GDELT 2.0 fifteen-minute events export, free and without auth (api/gdelt-events/route.ts:7). This is the layer actually backed by GDELT, unlike global_incidents.',
     cadence: 'Read once when the layer opens, capped at 600 events. GDELT itself publishes every 15 minutes.',
@@ -699,6 +739,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
      * still reach the reader; they just arrive per answer rather than per row.
      */
     id: 'news_probe', kind: 'osiris', doorKey: 'news_probe', status: 'live',
+    name: 'News for a place', credentialEnv: null,
     appRoute: '/api/probe/layer',
     probe: { provider: 'gdelt' },
     paint: {
@@ -748,6 +789,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'nasa_events', kind: 'osiris', doorKey: 'nasa_events', status: 'live',
+    name: 'NASA natural events', credentialEnv: null,
     appRoute: '/api/nasa-events',
     paint: {
       dataKey: 'nasa_events',
@@ -797,6 +839,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'cf_outages', kind: 'osiris', doorKey: 'cf_outages', status: 'live',
+    name: 'Internet outages', credentialEnv: 'CLOUDFLARE_API_TOKEN',
     words: 'Countries currently seeing an internet disruption, as Cloudflare observes it.',
     source: 'Cloudflare Radar, which needs a CLOUDFLARE_API_TOKEN scoped to Radar Read. Without the token the route reports itself unconfigured and the toggle stays hidden, so the door refuses this layer by name.',
     cadence: 'Read once when the layer opens. One request backs this layer and cf_attacks together.',
@@ -804,6 +847,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'cf_attacks', kind: 'osiris', doorKey: 'cf_attacks', status: 'live',
+    name: 'Attack origins', credentialEnv: 'CLOUDFLARE_API_TOKEN',
     words: 'Where network attack traffic is originating, as Cloudflare observes it.',
     source: 'Cloudflare Radar, same credential and same request as cf_outages (page.tsx:818). Also hidden and door-refused when the token is absent.',
     cadence: 'Read once when the layer opens. One request backs both Cloudflare layers.',

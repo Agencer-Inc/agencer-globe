@@ -482,6 +482,26 @@ data licence is resolved on this leg, including the Global Energy Monitor terms
 that must be read before any GEM data lands. That reading is 313-24 and it has
 not happened.
 
+### The list of layers, served
+
+`GET /api/earth/catalog` serves one row per layer in `layers-catalog.ts`, in
+catalogue order, so a caller reads one list instead of keeping its own copy. A
+layer added to the catalogue appears here with no change to the route.
+
+```json
+{"id":"earthquakes","name":"Earthquakes","words":"Seismic events of magnitude 2.5 and above from the past 24 hours.","status":"live","askable":true,"needsKey":false}
+```
+
+| field | read from |
+|---|---|
+| `id`, `name`, `words`, `status` | the catalogue row, verbatim |
+| `askable` | whether the query door's registry fetches the layer (`src/lib/earth/registry.ts`) |
+| `needsKey` | whether the row names a key variable (`credentialEnv`); the variable's name and its value are never served |
+
+Like the other earth doors it is dark until `NEXT_PUBLIC_EARTH_SERVER=1`, and
+answers 503 naming that switch when off. It answers any caller, because it
+serves only catalogue text the page already ships to every browser.
+
 ---
 
 ## License

@@ -243,6 +243,63 @@ describe('popups on the generic path', () => {
   });
 });
 
+/** Each row's plain name: one non-empty line, and no two rows share one. */
+function nameProblems(rows: readonly Pick<OsirisRow, 'id' | 'name'>[]): string[] {
+  const problems: string[] = [];
+  const seen = new Map<string, string>();
+  for (const row of rows) {
+    if (typeof row.name !== 'string' || row.name.trim() === '' || /\n/.test(row.name)) {
+      problems.push(`${row.id} has no one-line name`);
+      continue;
+    }
+    const key = row.name.trim().toLowerCase();
+    if (seen.has(key)) problems.push(`${row.id} shares its name with ${seen.get(key)}`);
+    seen.set(key, row.id);
+  }
+  return problems;
+}
+
+/** A key mark is the variable's NAME, or null when the layer needs no key. */
+const isKeyMark = (mark: unknown) => mark === null || (typeof mark === 'string' && /^[A-Z][A-Z0-9_]*$/.test(mark));
+
+describe('every osiris row has a plain name and a key mark', () => {
+  it('rejects a missing, empty or doubled name', () => {
+    expect(nameProblems([{ id: 'flights', name: '' }]).join(' ')).toMatch(/flights has no one-line name/);
+    expect(nameProblems([{ id: 'flights', name: 'Two\nlines' }]).join(' ')).toMatch(/no one-line name/);
+    expect(nameProblems([{ id: 'flights', name: undefined as unknown as string }])).toHaveLength(1);
+    expect(nameProblems([{ id: 'flights', name: 'Planes' }, { id: 'jets', name: 'planes ' }]).join(' '))
+      .toMatch(/jets shares its name with flights/);
+  });
+
+  it('gives every row a plain name of its own', () => {
+    const problems = nameProblems(OSIRIS_LAYERS);
+    expect(problems, problems.join(' | ')).toEqual([]);
+  });
+
+  it('rejects a key mark that is a value rather than a name', () => {
+    expect(isKeyMark(null)).toBe(true);
+    expect(isKeyMark('AIS_API_KEY')).toBe(true);
+    for (const bad of [undefined, '', 'sk-live-4f9a2c', 'aisstream key', 'Bearer abc']) {
+      expect(isKeyMark(bad), String(bad)).toBe(false);
+    }
+  });
+
+  it('marks every row with a key name or null', () => {
+    const wrong = OSIRIS_LAYERS.filter(row => !isKeyMark(row.credentialEnv)).map(row => row.id);
+    expect(wrong, `rows with no key mark, or a value in it: ${wrong.join(', ')}`).toEqual([]);
+  });
+
+  it('names the key exactly where a layer route reads one', () => {
+    expect(osirisLayer('maritime')?.credentialEnv).toBe('AIS_API_KEY');
+    expect(osirisLayer('cf_outages')?.credentialEnv).toBe('CLOUDFLARE_API_TOKEN');
+    expect(osirisLayer('cf_attacks')?.credentialEnv).toBe('CLOUDFLARE_API_TOKEN');
+    // OpenSky's credentials are an optional fallback behind keyless adsb.fi, and
+    // the news layer's keyed providers carry their own keys per answer.
+    expect(osirisLayer('flights')?.credentialEnv).toBeNull();
+    expect(osirisLayer('news_probe')?.credentialEnv).toBeNull();
+  });
+});
+
 describe('lookup', () => {
   it('finds a catalogued layer by id', () => {
     for (const row of OSIRIS_LAYERS) expect(osirisLayer(row.id)).toBe(row);
