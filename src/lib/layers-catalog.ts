@@ -168,7 +168,7 @@ export interface OsirisRow extends CatalogRow {
   name: string;
   /**
    * The env var a layer route needs before this layer can show its data, by NAME
-   * only, and null when it needs none. Doors serve whether a key is needed, never this.
+   * only, and null when it needs none. /api/earth/catalog serves whether one is needed, never this.
    */
   credentialEnv: string | null;
   /**

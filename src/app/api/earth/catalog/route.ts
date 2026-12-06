@@ -9,8 +9,9 @@ import { OSIRIS_LAYERS } from '@/lib/layers-catalog';
  */
 
 /**
- * Answers any caller, like the view and lookup GETs: it serves only catalogue text the
- * page already ships to every browser. Dark behind the same switch as the other doors.
+ * Answers any caller, like the view and lookup GETs: the row text already ships to every
+ * browser with the page, and askable adds which layers the query door fetches. Dark
+ * behind the same switch as the other doors.
  */
 export async function GET() {
   if (!earthServerEnabled()) {
@@ -29,7 +30,7 @@ export async function GET() {
     {
       ok: true,
       // Field by field, never a spread: a row also carries source prose and its key's
-      // variable name, and neither leaves this server. askable: the query door has rows.
+      // variable name, and this door serves neither. askable: the query door has rows.
       layers: OSIRIS_LAYERS.map(row => ({
         id: row.id,
         name: row.name,

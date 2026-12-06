@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_ACTIVE_LAYERS,
@@ -262,6 +263,20 @@ function nameProblems(rows: readonly Pick<OsirisRow, 'id' | 'name'>[]): string[]
 /** A key mark is the variable's NAME, or null when the layer needs no key. */
 const isKeyMark = (mark: unknown) => mark === null || (typeof mark === 'string' && /^[A-Z][A-Z0-9_]*$/.test(mark));
 
+/** Every non-test source file under src/app and src/lib, joined: where the app reads its env. */
+function appSource(): string {
+  return ['app', 'lib'].flatMap(dir => {
+    const root = new URL(`../${dir}/`, import.meta.url);
+    return (readdirSync(root, { recursive: true }) as string[])
+      .filter(file => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file))
+      .map(file => readFileSync(new URL(file, root), 'utf8'));
+  }).join('\n');
+}
+
+/** Whether the source reads this variable from process.env, by name or by quoted key. */
+const readsEnv = (name: string, source: string) =>
+  new RegExp(String.raw`process\.env(\.${name}\b|\[['"]${name}['"]\])`).test(source);
+
 describe('every osiris row has a plain name and a key mark', () => {
   it('rejects a missing, empty or doubled name', () => {
     expect(nameProblems([{ id: 'flights', name: '' }]).join(' ')).toMatch(/flights has no one-line name/);
@@ -297,6 +312,24 @@ describe('every osiris row has a plain name and a key mark', () => {
     // the news layer's keyed providers carry their own keys per answer.
     expect(osirisLayer('flights')?.credentialEnv).toBeNull();
     expect(osirisLayer('news_probe')?.credentialEnv).toBeNull();
+  });
+
+  it('finds a variable only where code reads it from the environment', () => {
+    const source = appSource();
+    expect(readsEnv('AIS_API_KEY', source)).toBe(true);
+    expect(readsEnv('LAYER_IDS', source)).toBe(false);
+    expect(readsEnv('AKIAIOSFODNN7EXAMPLE', source)).toBe(false);
+    // Read only by the live cctv tests: a test's env read is not the app's.
+    expect(readsEnv('RUN_LIVE_TESTS', source)).toBe(false);
+  });
+
+  it('names only a key some code reads from the environment', () => {
+    // A value shaped like a name passes the format pin; no code reads it.
+    const source = appSource();
+    const unread = OSIRIS_LAYERS
+      .filter(row => row.credentialEnv !== null && !readsEnv(row.credentialEnv, source))
+      .map(row => `${row.id} (${row.credentialEnv})`);
+    expect(unread, `key marks no code reads: ${unread.join(', ')}`).toEqual([]);
   });
 });
 

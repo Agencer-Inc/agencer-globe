@@ -488,19 +488,29 @@ not happened.
 catalogue order, so a caller reads one list instead of keeping its own copy. A
 layer added to the catalogue appears here with no change to the route.
 
+The answer is `{"ok":true,"layers":[<one row per layer>],"timestamp":"<ISO 8601>"}`,
+and one row reads:
+
 ```json
 {"id":"earthquakes","name":"Earthquakes","words":"Seismic events of magnitude 2.5 and above from the past 24 hours.","status":"live","askable":true,"needsKey":false}
 ```
 
 | field | read from |
 |---|---|
-| `id`, `name`, `words`, `status` | the catalogue row, verbatim |
-| `askable` | whether the query door's registry fetches the layer (`src/lib/earth/registry.ts`) |
-| `needsKey` | whether the row names a key variable (`credentialEnv`); the variable's name and its value are never served |
+| `id`, `name`, `words`, `status` | the catalogue row, verbatim; `status` takes the `SourceStatus` values in `layers-catalog.ts` |
+| `askable` | whether the query door's registry fetches the layer (`src/lib/earth/registry.ts`). It does not cover the lookup door (`/api/earth/lookup`), whose providers answer `news_probe` and `gdelt_events` |
+| `needsKey` | whether the row names a key variable (`credentialEnv`), true or false only. It does not say whether this server has the key, and the variable's name and its value are never served |
 
-Like the other earth doors it is dark until `NEXT_PUBLIC_EARTH_SERVER=1`, and
-answers 503 naming that switch when off. It answers any caller, because it
-serves only catalogue text the page already ships to every browser.
+Ingested `sdk_<provider>` layers are not catalogue rows, so they are not listed
+here; the query door answers them and its GET names them (`sdkLayers`).
+
+Like the other earth doors it is dark until `NEXT_PUBLIC_EARTH_SERVER=1`. Off,
+it answers 503 with the same body they do:
+`{"ok":false,"refusal":"disabled","detail":"<names the switch>","timestamp":"<ISO 8601>"}`.
+It answers any caller, like the view and lookup GETs. The row text already
+ships to every browser with the page; `askable` alone comes from the server's
+registry, which the query door's GET keeps behind its caller header along with
+the rest of its inventory.
 
 ---
 
