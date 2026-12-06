@@ -8,6 +8,7 @@
  * demand a fresh state report, and open a feature's popup. Every accepted verb
  * answers with an ack naming what changed; every rejected one answers with a
  * refusal named in words.
+ * A thirteenth, drop_pin, puts a labelled pin at a coordinate.
  *
  * EVERY VERB HERE PERFORMS. None of them answers a question, and an ack says
  * what CHANGED rather than what is there — so "how far is that?" and "what is
@@ -134,7 +135,8 @@ export type ControlVerb =
   | 'clear_shapes'
   | 'set_layer_params'
   | 'report_state'
-  | 'select_feature';
+  | 'select_feature'
+  | 'drop_pin';
 
 /**
  * The most vertices one shape may carry.
@@ -156,6 +158,11 @@ export const MAX_SHAPE_POINTS = 512;
  */
 export const MAX_PARAM_TEXT = 200;
 
+/** The most pins the globe holds at once. Every pin rides the state report, posted
+ *  with keepalive and so refused past 64 KiB: at 2,433 bytes for the costliest pin
+ *  row, 20 pins stay under 48 KiB and leave the rest of the report its room. */
+export const MAX_PINS = 20;
+
 export type RefusalReason =
   | 'origin_not_allowed'
   | 'bad_protocol'
@@ -172,7 +179,8 @@ export type RefusalReason =
   | 'invalid_geometry'
   | 'layer_not_parameterised'
   | 'invalid_params'
-  | 'queue_overflow';
+  | 'queue_overflow'
+  | 'too_many_pins';
 
 export type Ack =
   | {
@@ -261,7 +269,16 @@ export type Command =
    * report_state), so a reader who wants to know what is inside the popup it
    * opened asks that door, not this one.
    */
-  | { verb: 'select_feature'; layer: string; featureId: string };
+  | { verb: 'select_feature'; layer: string; featureId: string }
+  /**
+   * Put a labelled pin at a coordinate the sender already resolved. An
+   * annotation, like a drawn shape: it is listed with the shapes, never with
+   * the layers, and a pin sent again under the same id moves rather than stacks.
+   */
+  | { verb: 'drop_pin'; pinId: string; lat: number; lng: number; label: string | null };
+
+/** A pin as the map draws it and the state report lists it. */
+export type DroppedPin = { id: string; lat: number; lng: number; label: string | null };
 
 /** The live state planVerb needs to decide. Read at call time, never closed over. */
 export interface DoorContext {
@@ -282,6 +299,9 @@ export interface DoorContext {
    *  as one. The catalogue loads progressively with backoff and only when the
    *  cctv layer is on, so `null` is the normal state early in a session. */
   cameraIds: ReadonlySet<string> | null;
+  /** The ids of the pins the globe holds now, so a new pin past MAX_PINS is refused
+   *  by name and a drop on a held id moves that pin rather than counting as new. */
+  pinIds: ReadonlySet<string>;
 }
 
 export type Decision =
@@ -376,7 +396,7 @@ function refusal(
 const VERBS: readonly string[] = [
   'set_layers', 'fly_to', 'fit_bounds', 'set_projection', 'set_basemap',
   'set_chrome', 'open_camera', 'draw_shape', 'clear_shapes', 'set_layer_params',
-  'report_state', 'select_feature',
+  'report_state', 'select_feature', 'drop_pin',
 ];
 
 const DRAW_MODES: readonly DrawMode[] = ['polygon', 'rectangle', 'circle', 'line'];
@@ -982,6 +1002,58 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
         outcome: 'apply',
         command: { verb: name, layer, featureId },
         ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { layer, featureId } },
+      };
+    }
+
+    case 'drop_pin': {
+      // fly_to's coordinate rule and words: the sender resolved the place, and
+      // this door does not geocode.
+      const { lat, lng, label, pinId } = message as { lat?: unknown; lng?: unknown; label?: unknown; pinId?: unknown };
+      const okLat = typeof lat === 'number' && Number.isFinite(lat) && Math.abs(lat) <= 90;
+      const okLng = typeof lng === 'number' && Number.isFinite(lng) && Math.abs(lng) <= 180;
+      if (!okLat || !okLng) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_coordinates', 'drop_pin takes a finite lat (-90..90) and lng (-180..180); this door does not resolve place names'),
+          deliverAck: true,
+        };
+      }
+      // Refused rather than coerced, as draw_shape's name is: String(42) on the
+      // map, acked ok, is the quiet success this door refuses everywhere.
+      if (label !== undefined && label !== null && (typeof label !== 'string' || label.length > MAX_PARAM_TEXT)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'malformed', `label must be a string of at most ${MAX_PARAM_TEXT} characters, got ${typeof label === 'string' ? `${label.length} characters` : typeof label}`),
+          deliverAck: true,
+        };
+      }
+      if (pinId !== undefined && pinId !== null
+        && (typeof pinId !== 'string' || pinId.trim() === '' || pinId.length > MAX_PARAM_TEXT)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'malformed', `pinId must be a non-empty string of at most ${MAX_PARAM_TEXT} characters`),
+          deliverAck: true,
+        };
+      }
+
+      // The ack is built here, before the React side runs, so a pin sent with
+      // no id is named from its place: the ack can say which pin it made, and a
+      // second drop on the same place moves that pin.
+      const pinned = typeof pinId === 'string' ? pinId : `pin:${lat.toFixed(5)},${lng.toFixed(5)}`;
+      const pinLabel = typeof label === 'string' && label !== '' ? label : null;
+      // A drop on a held id, or on a place that holds a pin, moves it: never new.
+      if (!ctx.pinIds.has(pinned) && ctx.pinIds.size >= MAX_PINS) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'too_many_pins', `the globe holds ${ctx.pinIds.size} pins and takes at most ${MAX_PINS}; drop on a held pinId to move one, or clear_shapes lifts them all`),
+          deliverAck: true,
+        };
+      }
+      return {
+        outcome: 'apply',
+        command: { verb: name, pinId: pinned, lat, lng, label: pinLabel },
+        // What CHANGED, and nothing about what is at the place.
+        ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { pinned, lat, lng } },
       };
     }
   }
