@@ -491,6 +491,8 @@ export default function Dashboard() {
           cameraIds: camerasSettled.current && cameras
             ? new Set(cameras.map(c => String(c.id)))
             : null,
+          // The pins held now, read off the same store the drop writes.
+          pinIds: new Set<string>(dataRef.current?.droppedPins instanceof Map ? dataRef.current.droppedPins.keys() : []),
         };
       },
       apply: (command: ControlCommand) => {

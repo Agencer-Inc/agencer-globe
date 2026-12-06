@@ -158,6 +158,11 @@ export const MAX_SHAPE_POINTS = 512;
  */
 export const MAX_PARAM_TEXT = 200;
 
+/** The most pins the globe holds at once. Every pin rides the state report, posted
+ *  with keepalive and so refused past 64 KiB: at 2,433 bytes for the costliest pin
+ *  row, 20 pins stay under 48 KiB and leave the rest of the report its room. */
+export const MAX_PINS = 20;
+
 export type RefusalReason =
   | 'origin_not_allowed'
   | 'bad_protocol'
@@ -174,7 +179,8 @@ export type RefusalReason =
   | 'invalid_geometry'
   | 'layer_not_parameterised'
   | 'invalid_params'
-  | 'queue_overflow';
+  | 'queue_overflow'
+  | 'too_many_pins';
 
 export type Ack =
   | {
@@ -293,6 +299,9 @@ export interface DoorContext {
    *  as one. The catalogue loads progressively with backoff and only when the
    *  cctv layer is on, so `null` is the normal state early in a session. */
   cameraIds: ReadonlySet<string> | null;
+  /** The ids of the pins the globe holds now, so a new pin past MAX_PINS is refused
+   *  by name and a drop on a held id moves that pin rather than counting as new. */
+  pinIds: ReadonlySet<string>;
 }
 
 export type Decision =
@@ -1032,6 +1041,14 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
       // second drop on the same place moves that pin.
       const pinned = typeof pinId === 'string' ? pinId : `pin:${lat.toFixed(5)},${lng.toFixed(5)}`;
       const pinLabel = typeof label === 'string' && label !== '' ? label : null;
+      // A drop on a held id, or on a place that holds a pin, moves it: never new.
+      if (!ctx.pinIds.has(pinned) && ctx.pinIds.size >= MAX_PINS) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'too_many_pins', `the globe already holds ${MAX_PINS} pins; drop on a held pinId to move one, or clear_shapes lifts them all`),
+          deliverAck: true,
+        };
+      }
       return {
         outcome: 'apply',
         command: { verb: name, pinId: pinned, lat, lng, label: pinLabel },

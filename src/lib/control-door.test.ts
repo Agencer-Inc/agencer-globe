@@ -12,6 +12,8 @@ import {
   DEFAULT_ALLOWED_ORIGINS,
   FIT_MAX_ZOOM,
   FIT_PADDING,
+  MAX_PARAM_TEXT,
+  MAX_PINS,
   MAX_QUEUE,
   MAX_SHAPE_POINTS,
   PROTOCOL,
@@ -34,6 +36,7 @@ const ctx = (over: Partial<DoorContext> = {}): DoorContext => ({
   knownLayerIds: ['flights', 'maritime', 'cctv', 'day_night', 'terrain_3d', 'terrain_elevation', 'cf_outages'],
   capabilities: { cloudflare: false },
   cameraIds: new Set(['il-israel-multicam', 'nl-a10-west']),
+  pinIds: new Set(),
   ...over,
 });
 
@@ -727,6 +730,33 @@ describe('drop_pin — puts a labelled pin at a place, answers nothing about it'
       expect(pin({ pinId }).ack, JSON.stringify(pinId).slice(0, 20)).toMatchObject({ ok: false, refused: 'malformed' });
     }
     expect(pin({ pinId: 'p'.repeat(200) }).outcome).toBe('apply');
+  });
+
+  it('refuses a new pin past MAX_PINS by name, and still moves a held one', () => {
+    const held = new Set(Array.from({ length: MAX_PINS - 1 }, (_, i) => `p${i}`));
+    held.add('pin:35.67620,139.65030');
+    const full = ctx({ pinIds: held });
+
+    const fresh = planVerb(msg({ verb: 'drop_pin', ...TOKYO, pinId: 'new-one' }), true, full);
+    expect(fresh).toMatchObject({ outcome: 'refuse', deliverAck: true, ack: { ok: false, verb: 'drop_pin', refused: 'too_many_pins' } });
+    if (fresh.outcome !== 'refuse' || fresh.ack.ok) throw new Error('expected a refusal');
+    expect(fresh.ack.detail).toContain(String(MAX_PINS));
+
+    // A held id, or a place that already holds a pin, moves that pin: never new.
+    expect(planVerb(msg({ verb: 'drop_pin', lat: 1, lng: 1, pinId: 'p0' }), true, full).outcome).toBe('apply');
+    expect(planVerb(msg({ verb: 'drop_pin', ...TOKYO }), true, full).outcome).toBe('apply');
+
+    const roomForOne = ctx({ pinIds: new Set([...held].slice(1)) });
+    expect(planVerb(msg({ verb: 'drop_pin', ...TOKYO, pinId: 'new-one' }), true, roomForOne).outcome).toBe('apply');
+  });
+
+  /* Every pin rides the state report, posted with keepalive, which browsers refuse
+     past 64 KiB. A character escapes to six bytes at most, so this is the worst row. */
+  it('keeps MAX_PINS of the costliest pin rows inside 48 KiB of the state report', () => {
+    const worst = '\u0001'.repeat(MAX_PARAM_TEXT);
+    const rows = Array.from({ length: MAX_PINS }, () => ({ id: worst, name: worst, kind: 'pin' }));
+    expect(MAX_PINS).toBeGreaterThan(0);
+    expect(new TextEncoder().encode(JSON.stringify(rows)).length).toBeLessThanOrEqual(48 * 1024);
   });
 
   it('is refused from a stranger and never acked, and on a protocol mismatch', () => {
