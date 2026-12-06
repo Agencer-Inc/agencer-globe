@@ -699,7 +699,7 @@ describe('drop_pin — puts a labelled pin at a place, answers nothing about it'
   it('refuses bad coordinates BY NAME, in words naming the verb', () => {
     const bad: Record<string, unknown>[] = [
       { lat: 95 }, { lng: 200 }, { lat: -90.5 }, { lat: Number.NaN }, { lng: Number.POSITIVE_INFINITY },
-      { lat: '35.6762' }, { lat: undefined }, { lng: undefined },
+      { lat: '35.6762' }, { lat: undefined }, { lng: undefined }, { lng: '139.6503' }, { lng: null },
     ];
     for (const over of bad) {
       const d = pin(over);
