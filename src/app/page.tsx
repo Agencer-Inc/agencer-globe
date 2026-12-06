@@ -25,6 +25,7 @@ import type { LiveDetection } from '@/lib/malware-intel';
 import ScaleBar from '@/components/ScaleBar';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import { applySettings, loadSavedSettings } from '@/lib/style-tokens';
+import { lookFromAddress, type Look } from '@/lib/look';
 import SharePanel from '@/components/SharePanel';
 import ViewPresets from '@/components/ViewPresets';
 import KeyboardShortcuts from '@/components/KeyboardShortcuts';
@@ -297,6 +298,8 @@ export default function Dashboard() {
   const [drawnPolygons, setDrawnPolygons] = useState<DrawnShape[]>([]);
   const [demoMode, setDemoMode] = useState(false);
   const [osirisTheme, setOsirisTheme] = useState<'core'|'ghost'>('core');
+  // The server cannot see the address, so the first render is the default look on both sides.
+  const [look, setLook] = useState<Look>(() => lookFromAddress(''));
 
   useEffect(() => {
     document.body.className = osirisTheme === 'core' ? '' : `theme-${osirisTheme}`;
@@ -389,6 +392,7 @@ export default function Dashboard() {
 
     // Restore active layers from URL if present
     const p = new URLSearchParams(window.location.search);
+    setLook(lookFromAddress(window.location.search));
     /* The chrome is the one piece of view state a reload must not silently
        reverse: a person who opened the panels and hit F5 asked for them. Read
        as a TRUTHY value rather than presence, for the reason the control flag's
@@ -1394,6 +1398,7 @@ export default function Dashboard() {
   return (
     <main
       className="fixed inset-0 w-full h-full bg-[var(--bg-void)] overflow-hidden"
+      style={look.pageStyle}
       data-chrome={chromeVisible ? 'shown' : 'hidden'}
     >
 
@@ -1405,7 +1410,9 @@ export default function Dashboard() {
           matches direct children of <main>, and a wrapper would be one more
           element to keep in step with this one. */}
       <button
-        data-chrome-keep
+        // The hologram look leaves the mark off, so on the tube the toggle hides with
+        // the panels; the L key or the door's set_chrome brings both back.
+        data-chrome-keep={look.toggleKeep}
         onClick={() => setChromeVisible(v => !v)}
         title={chromeVisible ? 'Hide the panels (L)' : 'Show the panels (L)'}
         aria-label={chromeVisible ? 'Hide the panels' : 'Show the panels'}
