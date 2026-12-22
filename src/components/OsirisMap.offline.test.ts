@@ -302,7 +302,7 @@ const model = vi.hoisted(() => {
   class Popup { constructor() { return chain() as Popup; } }
   class Marker { constructor() { return chain() as Marker; } }
   class GeoJSONSource {}
-  return { ModelMap, Popup, Marker, GeoJSONSource, ON_MAC };
+  return { ModelMap, Popup, Marker, GeoJSONSource, ON_MAC, shown };
 });
 
 vi.mock('maplibre-gl', () => ({
@@ -575,6 +575,32 @@ describe('with the network refused, the globe still says ready and answers', () 
     const local = page.map.asks.filter((u) => !offMac(u));
     expect(local.length).toBeGreaterThan(0);
     for (const u of local) expect(network.served).toContain(new URL(u).pathname);
+  });
+});
+
+// Which country border lines the loaded style draws at each zoom, by the same
+// rule that decides what the model map asks for.
+describe('one country border line at every zoom', () => {
+  const ZOOMS = [1.8, 5.99, 6, 8, 14];
+  const BORDERS = ['bm-borders', 'boundary_country_inner', 'boundary_country_outline'];
+  const drawn = (page: Mounted, z: number) =>
+    BORDERS.filter((id) => { const l = page.map.getLayer(id); return l !== undefined && model.shown(l, z); });
+
+  it('with CARTO in the style: the built-in borders below zoom 6, only CARTO\'s from 6', async () => {
+    const page = await mount('?control=1');
+    const carto = ['boundary_country_inner', 'boundary_country_outline'];
+    expect(ZOOMS.map((z) => [z, drawn(page, z)])).toEqual([
+      [1.8, ['bm-borders']],
+      [5.99, ['bm-borders']],
+      [6, carto],
+      [8, carto],
+      [14, carto],
+    ]);
+  });
+
+  it('with tiles=local: the built-in borders at every zoom', async () => {
+    const page = await mount('?control=1&tiles=local');
+    expect(ZOOMS.map((z) => [z, drawn(page, z)])).toEqual(ZOOMS.map((z) => [z, ['bm-borders']]));
   });
 });
 

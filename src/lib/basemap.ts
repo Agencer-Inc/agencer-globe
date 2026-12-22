@@ -74,7 +74,8 @@ export function composeBasemap(carto: StyleSpecification, opts: { network: boole
     { id: 'bm-water', type: 'background', paint: { 'background-color': water } },
     { id: 'bm-land', type: 'fill', source: 'bm-land', paint: { 'fill-color': land } },
     { id: 'bm-lakes', type: 'fill', source: 'bm-lakes', paint: { 'fill-color': water } },
-    { id: 'bm-borders', type: 'line', source: 'bm-borders', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: paint('boundary_country_inner') },
+    // CARTO's own country borders take over at the floor, as its names do.
+    { id: 'bm-borders', type: 'line', source: 'bm-borders', ...labelsEnd, layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: paint('boundary_country_inner') },
     {
       id: 'bm-country-label', type: 'symbol', source: 'bm-countries', ...labelsEnd,
       layout: { 'text-field': ['get', 'name'], 'text-font': font('place_country_1') ?? ['Open Sans Bold'], 'text-size': 11, 'text-transform': 'uppercase', 'text-max-width': 6, 'symbol-sort-key': ['get', 'rank'] },
