@@ -2319,7 +2319,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
         // the door's ready for its whole length.
         if (configureSky && map.getPitch() < 0.5) {
           if (firstView) map.jumpTo({ pitch: look.restingPitch });
-          else map.easeTo({ pitch: look.restingPitch, duration: 1200 });
+          else map.easeTo({ pitch: look.returnPitch, duration: 1200 });
         }
         try {
           if (configureSky) map.setSky(look.sky);

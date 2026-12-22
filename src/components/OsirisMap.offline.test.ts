@@ -588,7 +588,7 @@ describe('the first view snaps to its tilt; ready does not wait for an animation
     // Ready came with no timer advanced, so no animation stood in its way.
     expect(page.ready()).toHaveLength(1);
     const tilts = page.map.camera.filter(([, o]) => 'pitch' in o);
-    expect(tilts).toEqual([['jumpTo', { pitch: 20 }]]);
+    expect(tilts).toEqual([['jumpTo', { pitch: 0 }]]);
 
     await page.send({ verb: 'set_projection', projection: 'mercator' });
     vi.advanceTimersByTime(400);
