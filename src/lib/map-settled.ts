@@ -6,8 +6,9 @@
  * installed": a verb applied then was overrun by the map's own settling (its
  * first draw, the globe's resting tilt) and the camera was moved off the place
  * it had flown to. Ready means the map's own `idle` — everything drawn, no
- * camera animation running — armed AFTER the first projection setup has started
- * its tilt, so that idle cannot come before the tilt ends.
+ * camera animation running — armed AFTER the first projection setup. That setup
+ * snaps the globe to its resting tilt rather than easing into it (an ease held
+ * ready for 1.2 s), so the idle that follows is the globe at rest.
  *
  * Armed once per map: `armed` is the caller's ref, so a re-run of the effect
  * that arms it does not add a second report.

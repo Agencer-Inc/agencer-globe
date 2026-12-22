@@ -1,0 +1,6 @@
+{"type":"FeatureCollection","name":"ne_10m_populated_places_simple","features":[
+{"type":"Feature","properties":{"scalerank":0,"natscale":600,"labelrank":1,"featurecla":"Admin-0 capital","name":"Westport","namepar":null,"namealt":null,"nameascii":"Westport","adm0cap":1,"adm0name":"Westland","pop_max":2000000},"geometry":{"type":"Point","coordinates":[-20.0,1.0]}},
+{"type":"Feature","properties":{"scalerank":2,"natscale":300,"labelrank":3,"featurecla":"Admin-0 capital","name":"Easton","namepar":null,"namealt":null,"nameascii":"Easton","adm0cap":1,"adm0name":"Ëastmark","pop_max":400000},"geometry":{"type":"Point","coordinates":[18.25,14.75]}},
+{"type":"Feature","properties":{"scalerank":5,"natscale":110,"labelrank":5,"featurecla":"Populated place","name":"Nordby","namepar":null,"namealt":null,"nameascii":"Nordby","adm0cap":0,"adm0name":"Nordia","pop_max":30000},"geometry":{"type":"Point","coordinates":[33.123456789,11.987654321]}},
+{"type":"Feature","properties":{"scalerank":8,"natscale":20,"labelrank":8,"featurecla":"Populated place","name":"Δέλτα","namepar":null,"namealt":null,"nameascii":"Delta","adm0cap":0,"adm0name":"Nordia","pop_max":900},"geometry":{"type":"Point","coordinates":[43.0,3.0]}}
+]}

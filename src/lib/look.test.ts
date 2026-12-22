@@ -21,7 +21,8 @@ const TODAY_SKY = {
 const expectToday = (search: string) => {
   const look = lookFromAddress(search);
   expect(look.sky).toEqual(TODAY_SKY);
-  expect(look.restingPitch).toBe(20);
+  expect(look.restingPitch).toBe(0);
+  expect(look.returnPitch).toBe(20);
   expect(look.pageStyle).toBeUndefined();
   expect(look.toggleKeep).toBe(true);
 };
@@ -41,6 +42,7 @@ describe('lookFromAddress', () => {
       'atmosphere-blend': 0,
     });
     expect(look.restingPitch).toBe(0);
+    expect(look.returnPitch).toBe(0);
     expect(look.pageStyle).toEqual({ background: '#000' });
     expect(look.toggleKeep).toBeUndefined();
   });

@@ -1,0 +1,1 @@
+{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Westland","rank":2},"geometry":{"type":"Point","coordinates":[-20.12346,0.5]}},{"type":"Feature","properties":{"name":"Ëastmark","rank":3},"geometry":{"type":"Point","coordinates":[17.5,15]}},{"type":"Feature","properties":{"name":"Nordia","rank":4},"geometry":{"type":"Point","coordinates":[32,12]}}]}

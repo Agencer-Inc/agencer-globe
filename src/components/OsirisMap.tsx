@@ -18,6 +18,7 @@ import { attachTerrain, type TerrainStatus } from '@/lib/map-terrain';
 import { applyMapProjection } from '@/lib/map-projection';
 import { lookFromAddress } from '@/lib/look';
 import { routeTileRequest, tileProxyEnabled } from '@/lib/tile-request';
+import { basemapNetwork, basemapStyle } from '@/lib/basemap';
 import { genericLayers, popupLayers, popupLayerIds } from '@/lib/layers-catalog';
 import {
   paintIds, paintLayerIds, circlePaint, labelLayout, labelPaint, rowsToFeatureCollection,
@@ -282,14 +283,12 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     
-    // Select basemap style
-    const styleUrl = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
-
     const container = containerRef.current;
     maplibregl.setWorkerUrl(`/vendor/maplibre/${maplibregl.getVersion()}/maplibre-gl-worker.mjs`);
     const baseOptions = {
       container,
-      style: styleUrl,
+      // The page's own base map, with CARTO's streets only from zoom 6 (lib/basemap.ts).
+      style: basemapStyle(window.location.search, window.location.origin),
       /* THE WHOLE EARTH, and it is the first thing anybody sees. This opened
          at zoom 6.5 over Bulgaria — a regional view of one country, left over
          from a demo — and three seconds later the IP autolocate dragged it to
@@ -2308,14 +2307,20 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     const map = mapRef.current;
     try {
       const projectionChanged = applyMapProjection(map, projection, terrainEnabled);
-      const configureSky = projectionChanged || !containerRef.current?.dataset.mapProjection;
+      const firstView = !containerRef.current?.dataset.mapProjection;
+      const configureSky = projectionChanged || firstView;
       if (containerRef.current) containerRef.current.dataset.mapProjection = projection;
       if (projection === 'globe') {
         const look = lookFromAddress(window.location.search);
         // The overview globe's resting tilt, which used to be the initial
         // pitch. Only on a real projection change, so toggling terrain never
-        // re-tilts a camera the user has already placed.
-        if (configureSky && map.getPitch() < 0.5) map.easeTo({ pitch: look.restingPitch, duration: 1200 });
+        // re-tilts a camera the user has already placed. The first view SNAPS
+        // to it: ready waits for the map's idle, and a 1.2 s ease here held
+        // the door's ready for its whole length.
+        if (configureSky && map.getPitch() < 0.5) {
+          if (firstView) map.jumpTo({ pitch: look.restingPitch });
+          else map.easeTo({ pitch: look.returnPitch, duration: 1200 });
+        }
         try {
           if (configureSky) map.setSky(look.sky);
         } catch (e) { console.warn('[OSIRIS] Suppressed error:', e instanceof Error ? e.message : e); }
@@ -2446,7 +2451,8 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     const map = mapRef.current;
 
     try {
-      if (mapStyle !== 'dark') {
+      // LOCAL ONLY (`tiles` in the address) leaves the satellite out with CARTO.
+      if (mapStyle !== 'dark' && basemapNetwork(window.location.search)) {
         // Add satellite raster tiles
         if (!map.getSource('satellite-tiles')) {
           map.addSource('satellite-tiles', {

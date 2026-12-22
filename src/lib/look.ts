@@ -12,6 +12,8 @@ export type Look = {
   sky: Sky;
   /** The tilt the globe eases to on its first setup. */
   restingPitch: number;
+  /** The tilt the globe eases to coming back from the flat map, written for the page's 3D switch. */
+  returnPitch: number;
   /** <main>'s own style; undefined keeps the stylesheet's. */
   pageStyle: CSSProperties | undefined;
   /** The chrome toggle's keep mark; undefined lets the chrome switch hide it too. */
@@ -28,7 +30,8 @@ const defaultLook = (): Look => ({
     'fog-color': '#04040A',
     'fog-ground-blend': 0.9,
   },
-  restingPitch: 20,
+  restingPitch: 0,
+  returnPitch: 20,
   pageStyle: undefined,
   toggleKeep: true,
 });
@@ -45,6 +48,7 @@ const hologramLook = (): Look => ({
     'atmosphere-blend': 0,
   },
   restingPitch: 0,
+  returnPitch: 0,
   pageStyle: { background: '#000' },
   toggleKeep: undefined,
 });

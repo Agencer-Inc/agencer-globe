@@ -253,7 +253,8 @@ the door simply never opens.
 
 One more address parameter, separate from the door: `?look=hologram` shows
 only the round earth on pure black (black sky, horizon and fog, no atmosphere
-glow, black page behind it), rests the globe at tilt 0 instead of 20, and lets
+glow, black page behind it), keeps the globe at tilt 0 even coming back from
+the flat map (the default look opens at 0 and comes back at 20), and lets
 hiding the chrome hide its own toggle too (`L` or `set_chrome` brings it back).
 Any other value, an empty one or a different case gives the default look.
 
@@ -407,6 +408,32 @@ the case where the flag is absent and no listener is installed at all.
   back" is proven at the unit level and at the header level but has not been
   watched happen in a real browser. The one link still unwitnessed is React
   mounting the binding.
+
+---
+
+## The built-in base map
+
+The globe opens on a map this page serves itself, so it is ready with no
+network at all. `src/lib/basemap.ts` composes the one style:
+
+- Below zoom 6 (`BASEMAP_FLOOR`) everything drawn comes from `public/basemap/`:
+  land, lakes, borders, country names and town names, five `.json` files that
+  `tools/prepare-basemap.mjs` writes from Natural Earth (sources and sha256 in
+  `public/basemap/README.md`).
+- CARTO's street layers sit in the same style, read from
+  `public/dark-matter-style.json`, and draw only from zoom 6 up. MapLibre asks
+  CARTO for nothing until then.
+- At zoom 6 the hand-off is whole: with CARTO in the style the pack's sea,
+  land, lakes, borders and names all end there, and CARTO's own background,
+  water, borders and names take over. With the network on but CARTO out of
+  reach, zoom 6 and up shows CARTO's land colour with no coast, borders or
+  names; `tiles` is the offline road.
+- No letters or icons are fetched: with no glyphs address MapLibre draws names
+  with the machine's own fonts, and town dots are circles.
+- `?tiles=local` (any value of `tiles`) leaves CARTO and the satellite out
+  altogether. The Mac app adds it when it is LOCAL ONLY.
+- The first view snaps to its resting tilt. Ready waits for the map's idle, and
+  the old 1.2 s ease into the tilt held it.
 
 ---
 
