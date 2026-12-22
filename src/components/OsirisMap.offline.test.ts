@@ -604,6 +604,33 @@ describe('one country border line at every zoom', () => {
   });
 });
 
+// Which land and sea the loaded style paints at each zoom. CARTO's land is its
+// background, so the built-in land and sea must end where CARTO's begin.
+describe('one land and sea at every zoom', () => {
+  const ZOOMS = [1.8, 5.99, 6, 8, 14];
+  const GROUND = ['bm-water', 'bm-land', 'bm-lakes', 'background', 'water'];
+  const PACK = ['bm-water', 'bm-land', 'bm-lakes'];
+  const painted = (page: Mounted, z: number) =>
+    GROUND.filter((id) => { const l = page.map.getLayer(id); return l !== undefined && model.shown(l, z); });
+
+  it('with CARTO in the style: the built-in land and sea below zoom 6, only CARTO\'s from 6', async () => {
+    const page = await mount('?control=1');
+    const carto = ['background', 'water'];
+    expect(ZOOMS.map((z) => [z, painted(page, z)])).toEqual([
+      [1.8, PACK],
+      [5.99, PACK],
+      [6, carto],
+      [8, carto],
+      [14, carto],
+    ]);
+  });
+
+  it('with tiles=local: the built-in land and sea at every zoom', async () => {
+    const page = await mount('?control=1&tiles=local');
+    expect(ZOOMS.map((z) => [z, painted(page, z)])).toEqual(ZOOMS.map((z) => [z, PACK]));
+  });
+});
+
 // With the network UP, so that on today's code the map loads and the only
 // thing between it and ready is the tilt.
 describe('the first view snaps to its tilt; ready does not wait for an animation', () => {

@@ -71,9 +71,11 @@ export function composeBasemap(carto: StyleSpecification, opts: { network: boole
     'bm-places': { type: 'geojson', data: file(BASEMAP_FILES.places) },
   };
   const layers = [
-    { id: 'bm-water', type: 'background', paint: { 'background-color': water } },
-    { id: 'bm-land', type: 'fill', source: 'bm-land', paint: { 'fill-color': land } },
-    { id: 'bm-lakes', type: 'fill', source: 'bm-lakes', paint: { 'fill-color': water } },
+    // With CARTO in the style its own land (its background) and sea take over at the
+    // floor: past it the 1:50m coast would paint real land as sea under CARTO's streets.
+    { id: 'bm-water', type: 'background', ...labelsEnd, paint: { 'background-color': water } },
+    { id: 'bm-land', type: 'fill', source: 'bm-land', ...labelsEnd, paint: { 'fill-color': land } },
+    { id: 'bm-lakes', type: 'fill', source: 'bm-lakes', ...labelsEnd, paint: { 'fill-color': water } },
     // CARTO's own country borders take over at the floor, as its names do.
     { id: 'bm-borders', type: 'line', source: 'bm-borders', ...labelsEnd, layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: paint('boundary_country_inner') },
     {
@@ -94,8 +96,6 @@ export function composeBasemap(carto: StyleSpecification, opts: { network: boole
 
   if (opts.network) {
     for (const l of cartoLayers) {
-      // The built-in water and land stand under CARTO's fills.
-      if (l.type === 'background') continue;
       // A layer that ends at or before the floor would never show.
       if (typeof l.maxzoom === 'number' && l.maxzoom <= BASEMAP_FLOOR) continue;
       const layer = structuredClone(l);
