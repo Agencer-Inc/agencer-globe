@@ -253,7 +253,8 @@ the door simply never opens.
 
 One more address parameter, separate from the door: `?look=hologram` shows
 only the round earth on pure black (black sky, horizon and fog, no atmosphere
-glow, black page behind it), rests the globe at tilt 0 instead of 20, and lets
+glow, black page behind it), keeps the globe at tilt 0 even coming back from
+the flat map (the default look opens at 0 and comes back at 20), and lets
 hiding the chrome hide its own toggle too (`L` or `set_chrome` brings it back).
 Any other value, an empty one or a different case gives the default look.
 
