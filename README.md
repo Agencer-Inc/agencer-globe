@@ -423,6 +423,11 @@ network at all. `src/lib/basemap.ts` composes the one style:
 - CARTO's street layers sit in the same style, read from
   `public/dark-matter-style.json`, and draw only from zoom 6 up. MapLibre asks
   CARTO for nothing until then.
+- At zoom 6 the hand-off is whole: with CARTO in the style the pack's sea,
+  land, lakes, borders and names all end there, and CARTO's own background,
+  water, borders and names take over. With the network on but CARTO out of
+  reach, zoom 6 and up shows CARTO's land colour with no coast, borders or
+  names; `tiles` is the offline road.
 - No letters or icons are fetched: with no glyphs address MapLibre draws names
   with the machine's own fonts, and town dots are circles.
 - `?tiles=local` (any value of `tiles`) leaves CARTO and the satellite out

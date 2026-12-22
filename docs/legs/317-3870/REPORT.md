@@ -18,6 +18,11 @@ Branch `leg/the-globes-own-base-map-317-3565` (pull request 9), built on 25d4a1e
   as the pack's names and town dots already did. CARTO's `boundary_country_inner` and
   `boundary_country_outline` draw from zoom 6. With `tiles=local` no CARTO layer is in the
   style, so `bm-borders` keeps drawing at every zoom.
+- `src/lib/basemap.ts`, from review (f983013, after this report's first commit): the pack's
+  `bm-water`, `bm-land` and `bm-lakes` also end at zoom 6 when CARTO is in the style, and
+  CARTO's own `background` (its land colour) now draws from 6. Before, real land outside the
+  1:50m coast painted as sea under CARTO's streets from zoom 6. With `tiles=local` the pack's
+  ground keeps drawing at every zoom.
 
 ## The proof, red first
 
@@ -39,6 +44,12 @@ Branch `leg/the-globes-own-base-map-317-3565` (pull request 9), built on 25d4a1e
   - The way back eased to `restingPitch` again: the case that jumps to the resting tilt went red.
   - `bm-borders` ending at 6 on both roads: the `tiles=local` case went red.
 - `npx tsc --noEmit -p .` exits 0 at 018de68.
+- The land and sea fix (f983013): OsirisMap.offline.test.ts "one land and sea at every zoom >
+  with CARTO in the style: the built-in land and sea below zoom 6, only CARTO's from 6" was
+  red on 405a4f4 source (1 failed, 12 passed) and green at f983013 (27/27 with
+  basemap.test.ts). Mutants, each killed: the pack's ground with no end and CARTO's background
+  skipped again turned that case red; `bm-land` ending on both roads turned the `tiles=local`
+  land and sea case red.
 
 ## The pictures: UNPROVEN
 
