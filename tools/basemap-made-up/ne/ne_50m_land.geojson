@@ -1,0 +1,4 @@
+{"type":"FeatureCollection","name":"ne_50m_land","features":[
+{"type":"Feature","properties":{"featurecla":"Land","scalerank":0,"min_zoom":0.0},"geometry":{"type":"Polygon","coordinates":[[[-30.123456789,-10.0],[-10.0,-10.0],[-10.0,10.0],[-30.123456789,10.0],[-30.123456789,-10.0]]]}},
+{"type":"Feature","properties":{"featurecla":"Land","scalerank":1,"min_zoom":0.5},"geometry":{"type":"MultiPolygon","coordinates":[[[[10.0,0.0],[40.0,0.0],[40.0,30.0],[10.0,30.0],[10.0,0.0]]],[[[42.0,2.0],[44.000004,2.0],[44.000004,4.0],[42.0,4.0],[42.0,2.0]]]]}}
+]}

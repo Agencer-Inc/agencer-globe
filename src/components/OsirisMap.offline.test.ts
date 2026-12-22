@@ -1,0 +1,605 @@
+// @vitest-environment happy-dom
+//
+// THE GLOBE IS READY WITH THE NETWORK REFUSED (Row 317-3565; fg's ruling of
+// Dec 21: a base map built into the pack, no internet).
+//
+// The real OsirisMap and the real control door, with the network refused for
+// every host off this Mac. MapLibre itself needs WebGL2, which happy-dom does
+// not have, so it is replaced by a MODEL of its own load and idle rules (below,
+// each rule cited to MapLibre 6.7.0's dist). The model asks for every address
+// through fetch, the way MapLibre does, so the refusal reaches it. The model is
+// a verifier, so it proves itself first, one known-right and one known-wrong
+// case per rule (Law 31).
+//
+// The built-in map's files are served from the made-up pack in
+// tools/basemap-made-up/pack, which is what tools/prepare-basemap.mjs writes
+// from the made-up map beside it (prepare-basemap.test.ts holds that).
+//
+// No assertion reads the clock. Timers are faked and never advanced unless a
+// case says so, so an animated camera move simply never ends.
+
+import { readFileSync, existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_ACTIVE_LAYERS } from '@/lib/layers-catalog';
+import { PROTOCOL, announceDoorReady, installControlDoor, type Command } from '@/lib/control-door';
+
+// Style JSON and MapLibre's options are loosely shaped; the model reads them as MapLibre does, unchecked.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Spec = Record<string, any>;
+
+const model = vi.hoisted(() => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  type S = Record<string, any>;
+  type Listener = (e: S) => void;
+  const ON_MAC = new Set(['127.0.0.1', 'localhost']);
+  /** MapLibre's default font stack, for a label that names none (maplibre-gl-dev.mjs:1463). */
+  const DEFAULT_STACK = 'Open Sans Regular,Arial Unicode MS Regular';
+  /** A layer is drawn, so its source is asked for, only inside its zoom range and
+   *  not hidden (maplibre-gl-shared-dev.mjs:14088-14092; an unused source asks for
+   *  nothing and counts as loaded, maplibre-gl-dev.mjs:5988-5991). */
+  const shown = (l: S, z: number) =>
+    !(typeof l.minzoom === 'number' && z < l.minzoom) &&
+    !(typeof l.maxzoom === 'number' && z >= l.maxzoom) &&
+    l.layout?.visibility !== 'none';
+  /** A stand-in for what the load rule does not touch (Popup, Marker, the
+   *  map's input handlers): every member is callable and returns itself. */
+  const chain = () => {
+    const p: unknown = new Proxy(function () {}, { get: () => p, apply: () => p, construct: () => p as object });
+    return p;
+  };
+
+  class ModelMap {
+    static all: ModelMap[] = [];
+    /** Every address this map asked for, in order, after transformRequest. */
+    asks: string[] = [];
+    /** Camera calls in order. */
+    camera: Array<[string, S]> = [];
+    /** What MapLibre would fire as an `error` event. */
+    errors: string[] = [];
+    /** Methods the page called that the model does not know. */
+    unknown = new Set<string>();
+    style: S | null = null;
+    sources: Record<string, S> = {};
+    layers: S[] = [];
+    zoom: number;
+    pitch: number;
+    bearing = 0;
+    center: { lng: number; lat: number };
+    projection: S | undefined = undefined;
+    /** The map's input handlers: the page only turns them on and off. */
+    doubleClickZoom = chain();
+    dragPan = chain();
+    dragRotate = chain();
+    scrollZoom = chain();
+    boxZoom = chain();
+    keyboard = chain();
+    touchZoomRotate = chain();
+    touchPitch = chain();
+    private listeners = new Map<string, Set<Listener>>();
+    private pending = 0;
+    private moving = 0;
+    private loadFired = false;
+    private checkQueued = false;
+    private sourceHandles = new Map<string, S>();
+    private canvas: unknown = null;
+
+    constructor(private opts: S) {
+      this.zoom = opts.zoom ?? 0;
+      this.pitch = opts.pitch ?? 0;
+      const [lng, lat] = opts.center ?? [0, 0];
+      this.center = { lng, lat };
+      const self = new Proxy(this, {
+        get: (t, k, r) => {
+          if (k in t || typeof k === 'symbol') return Reflect.get(t, k, r);
+          t.unknown.add(String(k));
+          return chain();
+        },
+      });
+      ModelMap.all.push(self);
+      if (typeof opts.style === 'string') {
+        // A style ADDRESS is fetched first; a failure fires `error` and the
+        // style never loads, so `load` never comes (maplibre-gl-dev.mjs:14536-14550).
+        this.ask(opts.style, 'Style', (body) => this.loadStyle(JSON.parse(body)), (e) => this.errors.push(`style: ${e}`));
+      } else {
+        // An inline style loads on the next frame, with no fetch (maplibre-gl-dev.mjs:14551-14558).
+        queueMicrotask(() => this.loadStyle(structuredClone(opts.style)));
+      }
+      return self;
+    }
+
+    // ── loading ──
+    private asked = new Set<string>();
+    private ask(url: string, kind: string, ok?: (body: string) => void, fail?: (e: unknown) => void) {
+      const to = this.opts.transformRequest ? this.opts.transformRequest(url, kind).url : url;
+      if (this.asked.has(to)) return;
+      this.asked.add(to);
+      this.asks.push(to);
+      this.pending++;
+      fetch(to)
+        .then((r: S) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
+        .then((body: string) => ok?.(body), (e: unknown) => fail?.(e))
+        .finally(() => { this.pending--; this.queueCheck(); });
+    }
+    private loadStyle(json: S) {
+      this.style = json;
+      this.sources = { ...json.sources };
+      this.layers = [...json.layers];
+      // A sprite is fetched with the style, whatever the zoom (maplibre-gl-dev.mjs:14572).
+      if (typeof json.sprite === 'string') this.ask(`${json.sprite}.json`, 'SpriteJSON');
+      this.askInView();
+      this.queueCheck();
+    }
+    /** Asks for what the layers shown at this zoom need: a GeoJSON file, a TileJSON,
+     *  one tile, and the letters of a label (glyphs, only when the style names an
+     *  address for them; with none, MapLibre draws letters itself,
+     *  maplibre-gl-dev.mjs:1560-1566). */
+    private askInView() {
+      if (!this.style) return;
+      for (const layer of this.layers) {
+        if (!layer.source || !shown(layer, this.zoom)) continue;
+        const src = this.sources[layer.source];
+        if (!src) continue;
+        const remote = typeof src.data === 'string' || typeof src.url === 'string' || Array.isArray(src.tiles);
+        if (typeof src.data === 'string') this.ask(new URL(src.data, window.location.href).href, 'Source');
+        if (typeof src.url === 'string') this.ask(src.url, 'Source');
+        if (Array.isArray(src.tiles)) {
+          const z = String(Math.min(Math.floor(this.zoom), src.maxzoom ?? 22));
+          this.ask(src.tiles[0].replace('{z}', z).replace('{x}', '0').replace('{y}', '0'), 'Tile');
+        }
+        if (remote && layer.type === 'symbol' && layer.layout?.['text-field'] !== undefined && this.style.glyphs) {
+          const stack = (layer.layout['text-font'] ?? DEFAULT_STACK.split(',')).join(',');
+          this.ask(this.style.glyphs.replace('{fontstack}', stack).replace('{range}', '0-255'), 'Glyphs');
+        }
+      }
+    }
+    /** `load` once the style and everything in use has loaded or failed; `idle`
+     *  when loaded and no camera is moving (maplibre-gl-dev.mjs:26603-26611,
+     *  :14640-14645; errored sources and tiles count as loaded, :5988-5995). */
+    private queueCheck() {
+      if (this.checkQueued) return;
+      this.checkQueued = true;
+      queueMicrotask(() => {
+        this.checkQueued = false;
+        if (!this.style || this.pending > 0) return;
+        if (!this.loadFired) { this.loadFired = true; this.fire('load', {}); }
+        if (this.moving === 0) this.fire('idle', {});
+      });
+    }
+
+    // ── events ──
+    on(type: string, a: unknown, b?: unknown) {
+      const fn = (typeof a === 'function' ? a : b) as Listener;
+      const key = typeof a === 'string' ? `${type}:${a}` : type;
+      if (!this.listeners.has(key)) this.listeners.set(key, new Set());
+      this.listeners.get(key)!.add(fn);
+      return this;
+    }
+    off(type: string, a: unknown, b?: unknown) {
+      const fn = (typeof a === 'function' ? a : b) as Listener;
+      this.listeners.get(typeof a === 'string' ? `${type}:${a}` : type)?.delete(fn);
+      return this;
+    }
+    once(type: string, fn: Listener) {
+      const wrap: Listener = (e) => { this.off(type, wrap); fn(e); };
+      return this.on(type, wrap);
+    }
+    fire(type: string, e: S) {
+      for (const fn of [...(this.listeners.get(type) ?? [])]) fn({ type, target: this, ...e });
+    }
+
+    // ── camera ──
+    private place(o: S) {
+      if (typeof o.zoom === 'number') this.zoom = o.zoom;
+      if (typeof o.pitch === 'number') this.pitch = o.pitch;
+      if (typeof o.bearing === 'number') this.bearing = o.bearing;
+      if (o.center) this.center = Array.isArray(o.center) ? { lng: o.center[0], lat: o.center[1] } : o.center;
+    }
+    private settleMove(o: S) {
+      this.place(o);
+      this.fire('moveend', {});
+      this.askInView();
+      this.queueCheck();
+    }
+    jumpTo(o: S) {
+      this.camera.push(['jumpTo', o]);
+      this.settleMove(o);
+      return this;
+    }
+    /** An animated move holds `idle` until it ends; duration 0 or animate:false
+     *  is a jump (maplibre-gl-dev.mjs:22663-22671, :22974-22984). */
+    private animate(kind: string, o: S, defaultMs: number) {
+      this.camera.push([kind, o]);
+      const ms = o.animate === false ? 0 : (o.duration ?? defaultMs);
+      if (ms === 0) { this.settleMove(o); return this; }
+      this.moving++;
+      setTimeout(() => { this.moving--; this.settleMove(o); }, ms);
+      return this;
+    }
+    easeTo(o: S) { return this.animate('easeTo', o, 500); }
+    flyTo(o: S) { return this.animate('flyTo', o, 1000); }
+    fitBounds(_b: unknown, o: S = {}) { return this.animate('fitBounds', o, 500); }
+    setCenter(c: unknown) { this.place({ center: c }); return this; }
+    getZoom() { return this.zoom; }
+    getPitch() { return this.pitch; }
+    getBearing() { return this.bearing; }
+    getCenter() { const { lng, lat } = this.center; return { lng, lat, toArray: () => [lng, lat] }; }
+    getBounds() {
+      return { getWest: () => -180, getSouth: () => -85, getEast: () => 180, getNorth: () => 85, toArray: () => [[-180, -85], [180, 85]] };
+    }
+    getMinZoom() { return this.opts.minZoom ?? 0; }
+    getMaxZoom() { return this.opts.maxZoom ?? 22; }
+    getMinPitch() { return 0; }
+    getMaxPitch() { return this.opts.maxPitch ?? 60; }
+    isMoving() { return this.moving > 0; }
+    isZooming() { return false; }
+    getProjection() { return this.projection; }
+    setProjection(p: S) { this.projection = p; return this; }
+    setSky() { return this; }
+
+    // ── style ──
+    addSource(id: string, spec: S) {
+      if (this.sources[id]) { this.errors.push(`source ${id} exists`); return this; }
+      this.sources[id] = spec;
+      this.askInView();
+      this.queueCheck();
+      return this;
+    }
+    getSource(id: string) {
+      const spec = this.sources[id];
+      if (!spec) return undefined;
+      if (!this.sourceHandles.has(id)) {
+        this.sourceHandles.set(id, { type: spec.type, setData: (d: unknown) => { spec.data = d; }, setTiles: () => undefined, getData: async () => spec.data });
+      }
+      return this.sourceHandles.get(id);
+    }
+    removeSource(id: string) { delete this.sources[id]; this.sourceHandles.delete(id); return this; }
+    /** A missing source, a taken id or a missing `before` is an `error` event,
+     *  and the layer is not added (MapLibre's Style.addLayer). */
+    addLayer(layer: S, before?: string) {
+      if (this.layers.some((l) => l.id === layer.id)) { this.errors.push(`layer ${layer.id} exists`); return this; }
+      if (layer.source && typeof layer.source === 'string' && !this.sources[layer.source]) { this.errors.push(`layer ${layer.id}: no source ${layer.source}`); return this; }
+      const at = before === undefined ? -1 : this.layers.findIndex((l) => l.id === before);
+      if (before !== undefined && at === -1) { this.errors.push(`layer ${layer.id}: no layer ${before} to go before`); return this; }
+      if (at === -1) this.layers.push(layer); else this.layers.splice(at, 0, layer);
+      this.askInView();
+      this.queueCheck();
+      return this;
+    }
+    getLayer(id: string) { return this.layers.find((l) => l.id === id); }
+    removeLayer(id: string) { this.layers = this.layers.filter((l) => l.id !== id); return this; }
+    setLayoutProperty(id: string, k: string, v: unknown) {
+      const l = this.getLayer(id);
+      if (l) { l.layout = { ...l.layout, [k]: v }; this.askInView(); this.queueCheck(); }
+      return this;
+    }
+    getLayoutProperty(id: string, k: string) { return this.getLayer(id)?.layout?.[k]; }
+    setPaintProperty(id: string, k: string, v: unknown) { const l = this.getLayer(id); if (l) l.paint = { ...l.paint, [k]: v }; return this; }
+    getPaintProperty(id: string, k: string) { return this.getLayer(id)?.paint?.[k]; }
+    setFilter(id: string, f: unknown) { const l = this.getLayer(id); if (l) l.filter = f; return this; }
+    moveLayer() { return this; }
+    getStyle() { return { ...this.style, sources: this.sources, layers: this.layers }; }
+    private images = new Set<string>();
+    addImage(id: string) { this.images.add(id); return this; }
+    hasImage(id: string) { return this.images.has(id); }
+    updateImage() { return this; }
+    removeImage(id: string) { this.images.delete(id); return this; }
+    getCanvas() { return (this.canvas ??= document.createElement('canvas')); }
+    getCanvasContainer() { return this.opts.container; }
+    getContainer() { return this.opts.container; }
+    queryRenderedFeatures() { return []; }
+    project() { return { x: 0, y: 0 }; }
+    unproject() { return { lng: 0, lat: 0 }; }
+    triggerRepaint() { return this; }
+    resize() { return this; }
+    remove() { this.listeners.clear(); }
+  }
+
+  class Popup { constructor() { return chain() as Popup; } }
+  class Marker { constructor() { return chain() as Marker; } }
+  class GeoJSONSource {}
+  return { ModelMap, Popup, Marker, GeoJSONSource, ON_MAC };
+});
+
+vi.mock('maplibre-gl', () => ({
+  Map: model.ModelMap,
+  Popup: model.Popup,
+  Marker: model.Marker,
+  GeoJSONSource: model.GeoJSONSource,
+  setWorkerUrl: () => undefined,
+  getVersion: () => '6.7.0',
+  addProtocol: () => undefined,
+  removeProtocol: () => undefined,
+}));
+
+// framer-motion (MapControls.tsx:4) runs DOM animations that happy-dom rejects
+// on unmount. The map's load and idle do not touch them: plain elements stand in.
+vi.mock('framer-motion', async () => {
+  const React = await import('react');
+  const made = new Map<string, unknown>();
+  const motionProps = new Set(['initial', 'animate', 'exit', 'transition', 'variants', 'whileHover', 'whileTap', 'whileFocus', 'whileInView', 'layout', 'layoutId']);
+  const motion = new Proxy({}, {
+    get: (_t, tag: string) => {
+      if (!made.has(tag)) {
+        const Plain = React.forwardRef((p: Record<string, unknown>, ref) =>
+          React.createElement(tag, { ...Object.fromEntries(Object.entries(p).filter(([k]) => !motionProps.has(k))), ref }));
+        Plain.displayName = `motion.${tag}`;
+        made.set(tag, Plain);
+      }
+      return made.get(tag);
+    },
+  });
+  return { motion, AnimatePresence: ({ children }: { children: unknown }) => children };
+});
+
+// Imported after the mock, so the page's map is the model.
+const { default: OsirisMap } = await import('./OsirisMap');
+
+const PARENT = 'http://127.0.0.1:5333';
+// Paths, not URLs: under happy-dom `URL` is the DOM's, which node:fs refuses.
+const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const PACK = join(REPO, 'tools', 'basemap-made-up', 'pack');
+const ARCGIS = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+const offMac = (url: string) => !model.ON_MAC.has(new URL(url, window.location.href).hostname);
+
+/** The network, refused: every host off this Mac rejects the way a dead link
+ *  does. The page's own server answers /basemap/ from the made-up pack and 404s
+ *  the rest. A plain object, not a Response, so no stream timer is involved. */
+const network = { up: false, refused: [] as string[], served: [] as string[] };
+/** `up` answers CARTO as the live network would: its style from the fork's own
+ *  copy (public/dark-matter-style.json), anything else on its hosts empty. */
+const CARTO_COPY = readFileSync(join(REPO, 'public', 'dark-matter-style.json'), 'utf8');
+function refusingFetch(input: unknown): Promise<unknown> {
+  const url = new URL(String(input), window.location.href);
+  let body: string | null = null;
+  if (network.up && url.hostname.endsWith('cartocdn.com')) {
+    body = url.pathname.endsWith('/style.json') ? CARTO_COPY : '{}';
+  } else if (!model.ON_MAC.has(url.hostname)) {
+    network.refused.push(url.href);
+    return Promise.reject(new TypeError(`network refused: ${url.hostname}`));
+  } else {
+    const name = url.pathname.startsWith('/basemap/') ? url.pathname.slice('/basemap/'.length) : '';
+    const file = /^[\w.-]+$/.test(name) ? join(PACK, name) : null;
+    body = file && existsSync(file) ? readFileSync(file, 'utf8') : null;
+    if (body !== null) network.served.push(url.pathname);
+  }
+  const text = body ?? 'not found';
+  return Promise.resolve({
+    ok: body !== null, status: body !== null ? 200 : 404,
+    text: async () => text, json: async () => JSON.parse(text), arrayBuffer: async () => new TextEncoder().encode(text).buffer,
+  });
+}
+
+/** Lets every queued promise, map event and React update run. No timer moves. */
+async function settle() {
+  for (let i = 0; i < 60; i++) await act(async () => { await Promise.resolve(); });
+}
+
+type Mounted = {
+  map: InstanceType<typeof model.ModelMap>;
+  ready: () => unknown[];
+  send: (verb: Record<string, unknown>) => Promise<Record<string, unknown>[]>;
+  rerender: (over: Spec) => Promise<void>;
+};
+
+let root: Root | null = null;
+let stopDoor: (() => void) | null = null;
+
+/**
+ * The page's own wiring, cut to the parts this test drives: OsirisMap's
+ * onSettled says ready through announceDoorReady (page.tsx:475-477, :1432), and
+ * the door's apply turns a verb into the same prop the page sets
+ * (page.tsx:512-523; mapStyle as page.tsx:1436 passes it).
+ */
+async function mount(search: string): Promise<Mounted> {
+  window.history.replaceState(null, '', `/${search}`);
+  const parent = { postMessage: vi.fn() };
+  const framed = new Proxy(window, { get: (t, k) => (k === 'parent' ? parent : Reflect.get(t, k, t)) }) as unknown as Window;
+  let props: Spec = {
+    data: {},
+    activeLayers: { ...DEFAULT_ACTIVE_LAYERS },
+    projection: 'globe',
+    mapStyle: 'dark',
+    flyToLocation: null,
+    onSettled: () => announceDoorReady(framed, { allowedOrigins: [PARENT] }),
+  };
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => { root!.render(createElement(OsirisMap, props as never)); });
+  const pending: Command[] = [];
+  stopDoor = installControlDoor(window as unknown as Window, {
+    allowedOrigins: [PARENT],
+    readContext: () => ({ knownLayerIds: Object.keys(props.activeLayers), capabilities: {}, cameraIds: null, pinIds: new Set() }),
+    apply: (command) => { pending.push(command); },
+  });
+  const rerender = async (over: Spec) => {
+    props = { ...props, ...over };
+    await act(async () => { root!.render(createElement(OsirisMap, props as never)); });
+    await settle();
+  };
+  let n = 0;
+  const send = async (verb: Record<string, unknown>) => {
+    const source = { postMessage: vi.fn() };
+    const event = new MessageEvent('message', { data: { v: PROTOCOL, id: `o${++n}`, ...verb }, origin: PARENT });
+    Object.defineProperty(event, 'source', { value: source });
+    window.dispatchEvent(event);
+    await settle();
+    for (const c of pending.splice(0)) {
+      if (c.verb === 'fly_to') props = { ...props, flyToLocation: { lat: c.lat, lng: c.lng, zoom: c.zoom, ts: n } };
+      if (c.verb === 'set_basemap') props = { ...props, mapStyle: c.style === 'satellite' ? ARCGIS : 'dark' };
+      if (c.verb === 'set_projection') props = { ...props, projection: c.projection === 'mercator' ? 'mercator' : 'globe' };
+    }
+    await rerender({});
+    return source.postMessage.mock.calls.map((call) => call[0] as Record<string, unknown>);
+  };
+  await settle();
+  const map = model.ModelMap.all.at(-1)!;
+  return { map, send, rerender, ready: () => parent.postMessage.mock.calls.map((c) => c[0]) };
+}
+
+beforeEach(() => {
+  (globalThis as Spec).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  vi.stubGlobal('fetch', refusingFetch);
+  // happy-dom has no 2d canvas; the page draws its own icons with one at load.
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+    () => new Proxy({}, { get: (_t, k) => (k === 'measureText' ? () => ({ width: 1 }) : k === 'getImageData' ? () => ({ data: new Uint8ClampedArray(4) }) : () => undefined), set: () => true }) as never,
+  );
+  network.up = false;
+  network.refused.length = 0;
+  network.served.length = 0;
+  model.ModelMap.all.length = 0;
+});
+
+afterEach(async () => {
+  stopDoor?.();
+  stopDoor = null;
+  await act(async () => { root?.unmount(); });
+  root = null;
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('the model map proves itself first (Law 31)', () => {
+  const inline = (over: Spec = {}) => ({
+    version: 8,
+    sources: { a: { type: 'geojson', data: '/basemap/land.json' } },
+    layers: [{ id: 'a', type: 'fill', source: 'a' }],
+    ...over,
+  });
+
+  it('known-wrong: a style ADDRESS on a refused host never loads', async () => {
+    const map = new model.ModelMap({ style: 'https://example.invalid/style.json', zoom: 1.8 });
+    const load = vi.fn();
+    map.on('load', load);
+    await settle();
+    expect(load).not.toHaveBeenCalled();
+    expect(map.errors).toEqual([expect.stringContaining('network refused')]);
+  });
+
+  it('known-right: an inline style on this Mac loads, then idles', async () => {
+    const map = new model.ModelMap({ style: inline(), zoom: 1.8 });
+    const seen: string[] = [];
+    map.on('load', () => seen.push('load'));
+    map.on('idle', () => seen.push('idle'));
+    await settle();
+    expect(seen.slice(0, 2)).toEqual(['load', 'idle']);
+    expect(map.asks.filter(offMac)).toEqual([]);
+  });
+
+  it('an animated move holds idle until it ends; a jump does not', async () => {
+    const map = new model.ModelMap({ style: inline(), zoom: 1.8 });
+    await settle();
+    const idle = vi.fn();
+    map.on('idle', idle);
+    map.easeTo({ pitch: 20, duration: 1200 });
+    await settle();
+    expect(idle).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1200);
+    await settle();
+    expect(idle).toHaveBeenCalledTimes(1);
+    map.jumpTo({ pitch: 0 });
+    await settle();
+    expect(idle).toHaveBeenCalledTimes(2);
+  });
+
+  it('a layer below its minzoom asks for nothing, and asks once the camera reaches it', async () => {
+    const map = new model.ModelMap({
+      style: inline({
+        sources: { t: { type: 'vector', tiles: ['https://t.example/{z}/{x}/{y}.mvt'] } },
+        layers: [{ id: 't', type: 'line', source: 't', minzoom: 6 }],
+      }),
+      zoom: 5.99,
+    });
+    await settle();
+    expect(map.asks).toEqual([]);
+    map.jumpTo({ zoom: 6 });
+    await settle();
+    expect(map.asks).toEqual(['https://t.example/6/0/0.mvt']);
+  });
+});
+
+describe('with the network refused, the globe still says ready and answers', () => {
+  it('opens on the built-in map: ready comes, a place order is answered, nothing off the Mac is asked below zoom 6', async () => {
+    const page = await mount('?control=1');
+    expect(page.ready()).toEqual([{ v: PROTOCOL, ready: true }]);
+    expect(page.map.errors).toEqual([]);
+    expect(page.map.asks.filter(offMac)).toEqual([]);
+    // The page used nothing the model does not know.
+    expect([...page.map.unknown]).toEqual([]);
+
+    const lisbon = await page.send({ verb: 'fly_to', lat: 38.72, lng: -9.14, zoom: 5 });
+    expect(lisbon).toEqual([{ v: PROTOCOL, ok: true, id: 'o1', verb: 'fly_to', changed: { lat: 38.72, lng: -9.14, zoom: 5 } }]);
+    expect(page.map.camera.at(-1)).toEqual(['flyTo', expect.objectContaining({ center: [-9.14, 38.72], zoom: 5 })]);
+    vi.advanceTimersByTime(2000);
+    await settle();
+    expect(page.map.asks.filter(offMac)).toEqual([]);
+
+    // Looking closer is the only thing that reaches for CARTO; refused, the
+    // order is still answered.
+    const closer = await page.send({ verb: 'fly_to', lat: 38.72, lng: -9.14, zoom: 10 });
+    expect(closer).toEqual([expect.objectContaining({ ok: true, id: 'o2', verb: 'fly_to' })]);
+    vi.advanceTimersByTime(2000);
+    await settle();
+    const deep = page.map.asks.filter(offMac);
+    expect(deep.length).toBeGreaterThan(0);
+    expect(deep.every((u) => u.includes('basemaps.cartocdn.com/vectortiles/'))).toBe(true);
+    expect(page.ready()).toHaveLength(1);
+  });
+
+  it('with tiles=local: ready comes, and neither CARTO nor the satellite is ever asked, even close in', async () => {
+    const page = await mount('?control=1&tiles=local');
+    expect(page.ready()).toEqual([{ v: PROTOCOL, ready: true }]);
+
+    const sat = await page.send({ verb: 'set_basemap', style: 'satellite' });
+    expect(sat).toEqual([expect.objectContaining({ ok: true, verb: 'set_basemap' })]);
+    const closer = await page.send({ verb: 'fly_to', lat: 35.68, lng: 139.69, zoom: 12 });
+    expect(closer).toEqual([expect.objectContaining({ ok: true, verb: 'fly_to' })]);
+    vi.advanceTimersByTime(2000);
+    await settle();
+
+    expect(page.map.asks.filter(offMac)).toEqual([]);
+    expect(network.refused).toEqual([]);
+    expect(Object.values(page.map.sources).some((s) => JSON.stringify(s).includes('cartocdn'))).toBe(false);
+    expect(page.map.getSource('satellite-tiles')).toBeUndefined();
+  });
+
+  it('every built-in file the map asks for is in the pack', async () => {
+    const page = await mount('?control=1');
+    const local = page.map.asks.filter((u) => !offMac(u));
+    expect(local.length).toBeGreaterThan(0);
+    for (const u of local) expect(network.served).toContain(new URL(u).pathname);
+  });
+});
+
+// With the network UP, so that on today's code the map loads and the only
+// thing between it and ready is the tilt.
+describe('the first view snaps to its tilt; ready does not wait for an animation', () => {
+  beforeEach(() => { network.up = true; });
+
+  it('jumps to the resting tilt on the first setup and eases only on a later projection change', async () => {
+    const page = await mount('?control=1');
+    // Ready came with no timer advanced, so no animation stood in its way.
+    expect(page.ready()).toHaveLength(1);
+    const tilts = page.map.camera.filter(([, o]) => 'pitch' in o);
+    expect(tilts).toEqual([['jumpTo', { pitch: 20 }]]);
+
+    await page.send({ verb: 'set_projection', projection: 'mercator' });
+    vi.advanceTimersByTime(400);
+    await settle();
+    await page.send({ verb: 'set_projection', projection: 'globe' });
+    expect(page.map.camera.at(-1)).toEqual(['easeTo', { pitch: 20, duration: 1200 }]);
+  });
+
+  it('the hologram look snaps to flat', async () => {
+    const page = await mount('?control=1&look=hologram');
+    expect(page.ready()).toHaveLength(1);
+    expect(page.map.camera.filter(([, o]) => 'pitch' in o)).toEqual([['jumpTo', { pitch: 0 }]]);
+  });
+});

@@ -1,0 +1,154 @@
+import { describe, expect, it } from 'vitest';
+import { validateStyleMin } from '@maplibre/maplibre-gl-style-spec';
+import type { StyleSpecification } from 'maplibre-gl';
+import cartoCopy from '../../public/dark-matter-style.json';
+import { config } from '../middleware';
+import { BASEMAP_FILES, BASEMAP_FLOOR, basemapNetwork, basemapStyle, composeBasemap } from './basemap';
+import { PACK_FILES } from '../../tools/prepare-basemap.mjs';
+
+/**
+ * THE GLOBE'S OWN BASE MAP (Row 317-3565): what the composed style asks the
+ * network for, at each zoom, by MapLibre 6.7.0's own rule:
+ *  - a source is asked for only while one of its layers is in zoom range and
+ *    not hidden (maplibre-gl-shared-dev.mjs:14088-14092; an unused source asks
+ *    for nothing, maplibre-gl-dev.mjs:5988-5991);
+ *  - a sprite is asked for with the style, at any zoom (maplibre-gl-dev.mjs:14572);
+ *  - letters are asked for at the glyphs address only when the style names one;
+ *    with none, MapLibre draws them with the Mac's fonts (maplibre-gl-dev.mjs:1560-1566).
+ * The ruler is a model of that rule, not MapLibre, so it proves itself first on
+ * one style known to ask and one known not to (Law 31).
+ */
+
+type Layer = { type: string; source?: string; minzoom?: number; maxzoom?: number; layout?: Record<string, unknown> };
+type Source = { url?: string; tiles?: string[]; data?: unknown };
+const ORIGIN = 'http://127.0.0.1:7400';
+const CARTO = cartoCopy as unknown as StyleSpecification;
+
+const hidden = (l: Layer, z: number) =>
+  (typeof l.minzoom === 'number' && z < l.minzoom) ||
+  (typeof l.maxzoom === 'number' && z >= l.maxzoom) ||
+  l.layout?.visibility === 'none';
+
+/** Every address the style would ask for at zoom z. */
+function asksAt(style: StyleSpecification, z: number): string[] {
+  const urls: string[] = [];
+  if (typeof style.sprite === 'string') urls.push(style.sprite);
+  const live = (style.layers as Layer[]).filter((l) => !hidden(l, z));
+  if (style.glyphs && live.some((l) => l.type === 'symbol')) urls.push(style.glyphs);
+  for (const id of new Set(live.map((l) => l.source).filter((s): s is string => !!s))) {
+    const s = style.sources[id] as Source;
+    if (typeof s.url === 'string') urls.push(s.url);
+    for (const t of s.tiles ?? []) urls.push(t);
+    if (typeof s.data === 'string') urls.push(s.data);
+  }
+  return urls;
+}
+const offMac = (u: string) => !['127.0.0.1', 'localhost'].includes(new URL(u.replace(/[{}]/g, '_')).hostname);
+const offAt = (style: StyleSpecification, z: number) => asksAt(style, z).filter(offMac);
+
+describe('the ruler proves itself first', () => {
+  it('known-wrong: CARTO\'s style as the fork ships it asks off the Mac at the opening zoom', () => {
+    expect(offAt(CARTO, 1.8).length).toBeGreaterThan(0);
+  });
+
+  it('known-right: an all-loopback style asks nothing off the Mac', () => {
+    const right = {
+      version: 8, glyphs: `${ORIGIN}/f/{fontstack}/{range}.pbf`,
+      sources: { a: { type: 'geojson', data: `${ORIGIN}/a.json` } },
+      layers: [{ id: 'a', type: 'symbol', source: 'a', layout: { 'text-field': 'x' } }],
+    } as StyleSpecification;
+    expect(offAt(right, 1.8)).toEqual([]);
+  });
+
+  it('reads the zoom range both ways: minzoom 6 maxzoom 9 asks at 6 only', () => {
+    const gated = {
+      version: 8, sources: { n: { type: 'vector', tiles: ['https://t.example/{z}/{x}/{y}.mvt'] } },
+      layers: [{ id: 'n', type: 'line', source: 'n', minzoom: 6, maxzoom: 9 }],
+    } as StyleSpecification;
+    expect([5.99, 6, 9].map((z) => offAt(gated, z).length)).toEqual([0, 1, 0]);
+  });
+
+  it('the validator refuses a broken style and accepts the CARTO copy', () => {
+    expect(validateStyleMin({ version: 8, sources: {}, layers: [{ id: 'x', type: 'nope' }] } as never).length).toBeGreaterThan(0);
+    expect(validateStyleMin(CARTO)).toEqual([]);
+  });
+});
+
+describe('the composed style', () => {
+  const on = composeBasemap(CARTO, { network: true, origin: ORIGIN });
+  const off = composeBasemap(CARTO, { network: false, origin: ORIGIN });
+
+  it('with the network off, asks nothing off the Mac at any zoom', () => {
+    for (const z of [1.5, 1.8, 5, 6, 10, 14, 18]) expect(offAt(off, z), `z${z}`).toEqual([]);
+  });
+
+  it('with the network on, asks nothing off the Mac below the floor', () => {
+    for (const z of [1.5, 1.8, 5, BASEMAP_FLOOR - 0.01]) expect(offAt(on, z), `z${z}`).toEqual([]);
+  });
+
+  it('from the floor up, the only addresses off the Mac are CARTO\'s vector tiles', () => {
+    for (const z of [BASEMAP_FLOOR, 10, 14]) {
+      const asks = offAt(on, z);
+      expect(asks.length, `z${z}`).toBeGreaterThan(0);
+      for (const u of asks) expect(u).toMatch(/^https:\/\/tiles-[a-d]\.basemaps\.cartocdn\.com\/vectortiles\//);
+    }
+  });
+
+  it('names no glyphs address, no sprite and no icon, so letters and icons never leave the Mac', () => {
+    for (const style of [on, off]) {
+      expect(style.glyphs).toBeUndefined();
+      expect(style.sprite).toBeUndefined();
+      expect((style.layers as Layer[]).filter((l) => l.layout && 'icon-image' in l.layout)).toEqual([]);
+    }
+  });
+
+  it('is a style MapLibre accepts, both ways', () => {
+    expect(validateStyleMin(on)).toEqual([]);
+    expect(validateStyleMin(off)).toEqual([]);
+  });
+
+  it('keeps every CARTO layer that can show from the floor up, and no other', () => {
+    const shownFromFloor = (CARTO.layers as Layer[]).filter((l) => l.type !== 'background' && !(typeof l.maxzoom === 'number' && l.maxzoom <= BASEMAP_FLOOR));
+    const cartoIn = (on.layers as Layer[]).filter((l) => l.source === 'carto');
+    expect(cartoIn).toHaveLength(shownFromFloor.length);
+    expect((off.layers as Layer[]).filter((l) => l.source === 'carto')).toEqual([]);
+  });
+});
+
+describe('the built-in files', () => {
+  const local = (style: StyleSpecification) =>
+    Object.values(style.sources).map((s) => (s as Source).data).filter((d): d is string => typeof d === 'string');
+
+  it('are exactly the files the prepare tool writes, under /basemap/ on the page\'s own origin', () => {
+    const names = local(composeBasemap(CARTO, { network: false, origin: ORIGIN })).map((u) => {
+      expect(u.startsWith(`${ORIGIN}/basemap/`)).toBe(true);
+      return u.slice(`${ORIGIN}/basemap/`.length);
+    });
+    expect(names.sort()).toEqual(Object.values(BASEMAP_FILES).sort());
+    expect([...PACK_FILES].sort()).toEqual(Object.values(BASEMAP_FILES).sort());
+  });
+
+  it('are left alone by the analytics middleware (a matched path costs two analytics calls)', () => {
+    const matches = (path: string) => config.matcher.some((m) => new RegExp(`^${m}$`).test(path));
+    // The matcher proves itself: a page is counted, a .geojson asset would be.
+    expect(matches('/')).toBe(true);
+    expect(matches('/basemap/land.geojson')).toBe(true);
+    for (const f of Object.values(BASEMAP_FILES)) expect(matches(`/basemap/${f}`), f).toBe(false);
+  });
+});
+
+describe('the address word', () => {
+  it('reads tiles=local, and any other value, as built-in only; no word as network on', () => {
+    expect(basemapNetwork('')).toBe(true);
+    expect(basemapNetwork('?control=1&look=hologram')).toBe(true);
+    expect(basemapNetwork('?control=1&tiles=local')).toBe(false);
+    expect(basemapNetwork('?tiles=lcoal')).toBe(false);
+    expect(basemapNetwork('?tiles=')).toBe(false);
+  });
+
+  it('is what the page\'s own entry reads', () => {
+    expect(offAt(basemapStyle('?control=1&tiles=local', ORIGIN), 14)).toEqual([]);
+    expect(offAt(basemapStyle('?control=1', ORIGIN), 14).length).toBeGreaterThan(0);
+    expect(offAt(basemapStyle('?control=1', ORIGIN), 1.8)).toEqual([]);
+  });
+});

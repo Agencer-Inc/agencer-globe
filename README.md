@@ -410,6 +410,27 @@ the case where the flag is absent and no listener is installed at all.
 
 ---
 
+## The built-in base map
+
+The globe opens on a map this page serves itself, so it is ready with no
+network at all. `src/lib/basemap.ts` composes the one style:
+
+- Below zoom 6 (`BASEMAP_FLOOR`) everything drawn comes from `public/basemap/`:
+  land, lakes, borders, country names and town names, five `.json` files that
+  `tools/prepare-basemap.mjs` writes from Natural Earth (sources and sha256 in
+  `public/basemap/README.md`).
+- CARTO's street layers sit in the same style, read from
+  `public/dark-matter-style.json`, and draw only from zoom 6 up. MapLibre asks
+  CARTO for nothing until then.
+- No letters or icons are fetched: with no glyphs address MapLibre draws names
+  with the machine's own fonts, and town dots are circles.
+- `?tiles=local` (any value of `tiles`) leaves CARTO and the satellite out
+  altogether. The Mac app adds it when it is LOCAL ONLY.
+- The first view snaps to its resting tilt. Ready waits for the map's idle, and
+  the old 1.2 s ease into the tilt held it.
+
+---
+
 ## The layer catalogue
 
 Two files say what every layer on this globe is and where it comes from. They
