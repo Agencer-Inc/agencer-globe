@@ -100,6 +100,22 @@ byte the same match here too.
 | blocked-z8-mended.png | 292d47cf9ce3d1d735aa89ea010792b725084cf7405896c7c78a0992fbf18647 |
 | on-z6-mended.png | dadf5d2e86ea0ef55c91146af5b79b16df25ba4b37e20f1e9b1ee7411bf8fd4f |
 
+## At ship: a CARTO 404 is not CARTO's first tile
+
+The seat ruled at the landing park that the hand-off waits for a landed tile that carries data.
+MapLibre loads a vector tile answered 404 as an empty tile (maplibre-gl-dev.mjs:2950-2952,
+:5186-5190) and still fires `sourcedata` with it (:6098-6101), so the 8dc497a listener handed
+over on a 404. A parsed tile always carries a feature index (maplibre-gl-worker-dev.mjs:113-117,
+:250), copied to `tile.latestFeatureIndex` (maplibre-gl-dev.mjs:5191-5192); an empty one has none. The listener now
+asks for it.
+
+- Red first in OsirisMap.offline.test.ts, "with CARTO in the style and its tiles answered 404: the
+  built-in land and sea at every zoom, CARTO's land never": on the 8dc497a listener zoom 6 painted
+  `background, water`; with the check, the pack's ground at 6, 8 and 14.
+- Not seen again in a browser. The pictures above stand for this change by reading, not by
+  pixels: a refused tile fires no tile event either way, and a CARTO tile that lands with data
+  carries a feature index, so the blocked and network-on pictures read the same.
+
 ## Not this leg
 
 - The edge strip at network-on zoom 6: CARTO's land colour where MapLibre drew no CARTO tile on
@@ -107,3 +123,4 @@ byte the same match here too.
 - The pack's borders and names under a blocked CARTO from zoom 6: they still end at 6.
 - Tiles that fail after CARTO's first tile has landed show CARTO's land colour, as any missing
   tile does. Read from the code, not seen: no picture here has one tile land and another fail.
+  Row 317-4343 carries its mend: such a square shows the pack's own tile.
