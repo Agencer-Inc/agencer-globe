@@ -425,12 +425,15 @@ network at all. `src/lib/basemap.ts` composes the one style:
   CARTO for nothing until then.
 - At zoom 6 the pack's borders and names end when CARTO is in the style, and
   CARTO's own borders and names take over.
-- The pack's sea, land and lakes wait for CARTO. They draw at every zoom, and
-  CARTO's background (its land colour) starts hidden. When CARTO's first tile
-  that carries data lands, `handOverToCarto` ends the pack's sea, land and
-  lakes at zoom 6 and shows CARTO's background. It runs once per page, from
-  one `sourcedata` listener in `src/components/OsirisMap.tsx`. A tile carries
-  data when it lands with a feature index.
+- The pack's sea, land and lakes hand over to CARTO square by square. They draw
+  at every zoom. CARTO's land colour is a fill of the `carto-squares` source,
+  one polygon per CARTO tile square, and starts hidden. `handOverToCarto`,
+  called once when `src/components/OsirisMap.tsx` makes the map, adds a
+  square when CARTO's tile there lands with data (a feature index), and takes
+  it away when that tile errors or lands empty. So a square CARTO fails after
+  the hand-off shows the pack's coast and sea, and a square CARTO reached
+  shows CARTO's land, water and streets over the pack's. That listener prints
+  every map error, since MapLibre stops printing them once one listens.
 - With the network on but CARTO out of reach, no tile lands, so zoom 6 and up
   keeps the pack's coast, sea and lakes, with no borders or names. A CARTO tile
   answered 404 loads empty, with no feature index, so a CARTO answering 404
