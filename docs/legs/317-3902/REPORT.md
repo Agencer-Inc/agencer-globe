@@ -85,4 +85,4 @@ daemon, same proxy refusing `*.cartocdn.com` only, same camera.
   the globe. It is not the blocked case and the mend does not reach it.
 - The pack's borders and names under a blocked CARTO from zoom 6: they still end at 6.
 - Tiles that fail after CARTO's first tile has landed show CARTO's land colour, as any missing
-  tile does.
+  tile does. Read from the code, not seen: no picture here has one tile land and another fail.
