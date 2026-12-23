@@ -121,7 +121,7 @@ const model = vi.hoisted(() => {
       this.asks.push(to);
       this.pending++;
       fetch(to)
-        .then((r: S) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
+        .then((r: S) => { if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status }); return r.text(); })
         .then((body: string) => ok?.(body), (e: unknown) => fail?.(e))
         .finally(() => { this.pending--; this.queueCheck(); });
     }
@@ -165,8 +165,10 @@ const model = vi.hoisted(() => {
           const sourceId = layer.source;
           // A landed tile fires `sourcedata` naming its source and the tile; a failed one
           // fires `error`, never `data` (maplibre-gl-dev.mjs:6098-6101, :14917-14921, :6018-6020).
+          // A vector 404 is no failure: it loads as an empty tile (:2950-2952, :5180-5189).
+          const landed = () => this.fire('sourcedata', { dataType: 'source', sourceId, tile: {}, coord: {} });
           this.ask(src.tiles[0].replace('{z}', z).replace('{x}', '0').replace('{y}', '0'), 'Tile',
-            () => this.fire('sourcedata', { dataType: 'source', sourceId, tile: {}, coord: {} }));
+            landed, (e: S) => { if (src.type === 'vector' && e?.status === 404) landed(); });
         }
         if (remote && layer.type === 'symbol' && layer.layout?.['text-field'] !== undefined && this.style.glyphs) {
           const stack = (layer.layout['text-font'] ?? DEFAULT_STACK.split(',')).join(',');
@@ -585,6 +587,30 @@ describe('the model map proves itself first (Law 31)', () => {
     expect(network.served).toEqual(['/basemap/land.json']);
     expect(network.refused).toEqual(['https://t.example/gone.json']);
     expect(tiles).toEqual(['a']);
+  });
+
+  it('a vector tile answered 404 lands empty and fires sourcedata with a tile; a raster 404 and a refused tile none', async () => {
+    const map = new model.ModelMap({
+      style: inline({
+        sources: {
+          missing: { type: 'vector', tiles: ['/no-such-tiles/{z}/{x}/{y}.mvt'] },
+          picture: { type: 'raster', tiles: ['/no-such-raster/{z}/{x}/{y}.png'] },
+          refused: { type: 'vector', tiles: ['https://t.example/{z}/{x}/{y}.mvt'] },
+        },
+        layers: [
+          { id: 'm', type: 'line', source: 'missing' },
+          { id: 'p', type: 'raster', source: 'picture' },
+          { id: 'r', type: 'line', source: 'refused' },
+        ],
+      }),
+      zoom: 6,
+    });
+    const tiles: string[] = [];
+    map.on('sourcedata', (e: Spec) => { if (e.tile) tiles.push(e.sourceId); });
+    await settle();
+    expect(map.asks).toEqual(['/no-such-tiles/6/0/0.mvt', '/no-such-raster/6/0/0.png', 'https://t.example/6/0/0.mvt']);
+    expect(network.refused).toEqual(['https://t.example/6/0/0.mvt']);
+    expect(tiles).toEqual(['missing']);
   });
 });
 
