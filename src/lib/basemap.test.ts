@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { validateStyleMin } from '@maplibre/maplibre-gl-style-spec';
+import { featureFilter, validateStyleMin } from '@maplibre/maplibre-gl-style-spec';
 import type { StyleSpecification } from 'maplibre-gl';
 import cartoCopy from '../../public/dark-matter-style.json';
 import { config } from '../middleware';
@@ -116,7 +116,9 @@ describe('the composed style', () => {
 
   it('paints CARTO\'s land as a fill of the squares CARTO landed, in CARTO\'s background paint, seamless, hidden, from the floor up', () => {
     const cartoBackground = (CARTO.layers as Array<Layer & { id: string; paint?: Record<string, unknown> }>).find((l) => l.type === 'background')!;
-    expect((on.layers as Array<Layer & { id: string }>).find((l) => l.id === cartoBackground.id)).toEqual({
+    const { filter, ...land } = (on.layers as Array<Layer & { id: string; filter?: unknown }>).find((l) => l.id === cartoBackground.id)!;
+    expect(filter).toBeDefined();
+    expect(land).toEqual({
       id: cartoBackground.id, type: 'fill', source: 'carto-squares', minzoom: BASEMAP_FLOOR,
       layout: { visibility: 'none' },
       paint: { 'fill-color': cartoBackground.paint!['background-color'], 'fill-opacity': cartoBackground.paint!['background-opacity'], 'fill-antialias': false },
@@ -131,27 +133,51 @@ describe('the composed style', () => {
       expect([l.minzoom, l.maxzoom], id).toEqual([undefined, undefined]);
     }
   });
+
+  it('paints a square only at zooms where MapLibre may draw its tile: its own, up to 3 out and 10 in', () => {
+    const land = (on.layers as Array<Layer & { id: string; filter?: unknown }>).find((l) => l.id === 'background')!;
+    // MapLibre's own filter, at the integer zoom it evaluates filters at.
+    const { filter } = featureFilter(land.filter as never, 'layers[0].filter');
+    const paints = (z: number, view: number) => filter({ zoom: view }, { type: 3, properties: { z }, geometry: [] } as never);
+    expect([4, 5, 8, 18, 19].map((view) => paints(8, view))).toEqual([false, true, true, true, false]);
+    expect([paints(12, 8), paints(6, 17), paints(14, 16)]).toEqual([false, false, true]);
+  });
 });
 
 describe('handOverToCarto, square by square', () => {
   type Ev = Record<string, unknown>;
+  type Feature = { id?: unknown; properties: Record<string, unknown>; geometry: { coordinates: number[][][] } };
+  type Sent = { setData?: { features: Feature[] }; updateData?: { add?: Feature[]; remove?: unknown[] } };
   /** A map that records what the hand-off asks of it. */
   function standIn() {
     const listeners: Record<string, Array<(e: Ev) => void>> = {};
-    const drawn: Array<{ features: Array<{ geometry: { coordinates: number[][][] } }> }> = [];
+    const drawn: Sent[] = [];
     const layout: unknown[][] = [];
     const map = {
       on: (type: string, fn: (e: Ev) => void) => { (listeners[type] ??= []).push(fn); return map; },
-      getSource: (id: string) => (id === 'carto-squares' ? { setData: (d: never) => { drawn.push(d); } } : undefined),
+      getSource: (id: string) => (id === 'carto-squares'
+        ? { setData: (d: never) => { drawn.push({ setData: d }); }, updateData: (d: never) => { drawn.push({ updateData: d }); } }
+        : undefined),
       getLayer: (id: string) => (id === 'background' ? { id } : undefined),
       setLayoutProperty: (...a: unknown[]) => { layout.push(a); return map; },
     };
     handOverToCarto(map as never);
     const fire = (type: string, e: Ev) => { for (const fn of listeners[type] ?? []) fn(e); };
-    const squares = () => (drawn.at(-1)?.features ?? []).map((f) => f.geometry.coordinates[0]);
-    return { fire, drawn, layout, squares };
+    /** The source's features after every call, removes before adds (maplibre-gl-dev.mjs:3387-3403). */
+    const features = () => {
+      let byId = new Map<unknown, Feature>();
+      for (const { setData, updateData } of drawn) {
+        if (setData) byId = new Map(setData.features.map((f, i) => [f.id ?? i, f]));
+        for (const id of updateData?.remove ?? []) byId.delete(id);
+        for (const f of updateData?.add ?? []) byId.set(f.id, f);
+      }
+      return [...byId.values()];
+    };
+    const squares = () => features().map((f) => f.geometry.coordinates[0]);
+    return { fire, drawn, layout, squares, features };
   }
-  const tile = (z: number, x: number, y: number, data = true) => ({ tileID: { canonical: { z, x, y } }, latestFeatureIndex: data ? {} : null });
+  /** A CARTO tile; past CARTO's maxzoom MapLibre overscales one square to deeper tiles. */
+  const tile = (z: number, x: number, y: number, data = true, overscaledZ = z) => ({ tileID: { overscaledZ, canonical: { z, x, y } }, latestFeatureIndex: data ? {} : null });
   /** The web-mercator top edge of the world, the north of every y=0 square. */
   const TOP = 85.0511287798066;
   const close = (ring: number[][] | undefined, want: number[][]) => {
@@ -213,6 +239,44 @@ describe('handOverToCarto, square by square', () => {
     m.fire('error', { error: b, sourceId: 'terrain', tile: tile(1, 0, 0) });
     expect(err.mock.calls).toEqual([[a], [b]]);
     err.mockRestore();
+  });
+
+  it('sends MapLibre each change alone, by the square\'s id, never every square held', () => {
+    const m = standIn();
+    for (const x of [0, 1, 2]) m.fire('sourcedata', { sourceId: 'carto', tile: tile(9, x, 200) });
+    m.fire('sourcedata', { sourceId: 'carto', tile: tile(9, 1, 200, false) });
+    expect(m.drawn.map((c) => [c.setData, c.updateData?.add?.length ?? 0, c.updateData?.remove?.length ?? 0])).toEqual([
+      [undefined, 1, 0], [undefined, 1, 0], [undefined, 1, 0], [undefined, 0, 1],
+    ]);
+    expect(m.drawn[3].updateData?.remove).toEqual([m.drawn[1].updateData?.add?.[0].id]);
+    expect(m.squares()).toHaveLength(2);
+  });
+
+  it('each square carries the zoom its tile landed at, which CARTO\'s land reads', () => {
+    const m = standIn();
+    m.fire('sourcedata', { sourceId: 'carto', tile: tile(9, 0, 200) });
+    m.fire('sourcedata', { sourceId: 'carto', tile: tile(1, 0, 0, true, 16) });
+    expect(m.features().map((f) => f.properties)).toEqual([{ z: 9 }, { z: 16 }]);
+    close(m.squares()[1], [[-180, 0], [0, 0], [0, TOP], [-180, TOP], [-180, 0]]);
+  });
+
+  it('tiles past CARTO\'s maxzoom are squares of their own: one failing keeps the land of another', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const m = standIn();
+    m.fire('sourcedata', { sourceId: 'carto', tile: tile(14, 8940, 5970) });
+    m.fire('sourcedata', { sourceId: 'carto', tile: tile(14, 8940, 5970, true, 15) });
+    expect(m.squares()).toHaveLength(2);
+    m.fire('error', { error: new Error('refused'), sourceId: 'carto', tile: tile(14, 8940, 5970, false, 16) });
+    expect(m.squares()).toHaveLength(2);
+    m.fire('error', { error: new Error('refused'), sourceId: 'carto', tile: tile(14, 8940, 5970, false, 15) });
+    expect(m.features().map((f) => f.properties.z)).toEqual([14]);
+    err.mockRestore();
+  });
+
+  it('shows CARTO\'s land once, however many squares land', () => {
+    const m = standIn();
+    for (const x of [0, 1, 2]) m.fire('sourcedata', { sourceId: 'carto', tile: tile(9, x, 200) });
+    expect(m.layout).toEqual([['background', 'visibility', 'visible']]);
   });
 });
 

@@ -25,6 +25,7 @@ import { createElement } from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { featureFilter } from '@maplibre/maplibre-gl-style-spec';
 import { DEFAULT_ACTIVE_LAYERS } from '@/lib/layers-catalog';
 import { PROTOCOL, announceDoorReady, installControlDoor, type Command } from '@/lib/control-door';
 
@@ -123,6 +124,11 @@ const model = vi.hoisted(() => {
 
     // ── loading ──
     private asked = new Set<string>();
+    /** Lets each address containing `part` be asked again, as MapLibre asks a tile again
+     *  when it expires or after it leaves the cache (maplibre-gl-dev.mjs:6067-6086, :6329-6343). */
+    forget(part: string) {
+      for (const u of [...this.asked]) if (u.includes(part)) this.asked.delete(u);
+    }
     private ask(url: string, kind: string, ok?: (body: string) => void, fail?: (e: unknown) => void) {
       const to = this.opts.transformRequest ? this.opts.transformRequest(url, kind).url : url;
       if (this.asked.has(to)) return;
@@ -177,7 +183,9 @@ const model = vi.hoisted(() => {
           const key = `${z}/${x}/${y}`;
           const sourceId = layer.source;
           const held = (this.landed[sourceId] ??= new Set());
-          const tile = (data: boolean) => ({ tileID: { canonical: { z, x, y } }, latestFeatureIndex: data ? {} : null });
+          // Past the source's maxzoom the tile is the same square, overscaled (maplibre-gl-dev.mjs:6227-6235).
+          const overscaledZ = Math.max(z, Math.floor(this.zoom));
+          const tile = (data: boolean) => ({ tileID: { overscaledZ, canonical: { z, x, y } }, latestFeatureIndex: data ? {} : null });
           // A landed tile fires `sourcedata` naming its source and the tile; a failed one
           // fires `error`, never `data` (maplibre-gl-dev.mjs:6098-6101, :14917-14921, :6018-6020).
           // A parsed tile carries a feature index; a vector 404 loads as an empty tile with
@@ -301,7 +309,16 @@ const model = vi.hoisted(() => {
       const spec = this.sources[id];
       if (!spec) return undefined;
       if (!this.sourceHandles.has(id)) {
-        this.sourceHandles.set(id, { type: spec.type, setData: (d: unknown) => { spec.data = d; }, setTiles: () => undefined, getData: async () => spec.data });
+        this.sourceHandles.set(id, {
+          type: spec.type, setData: (d: unknown) => { spec.data = d; }, setTiles: () => undefined, getData: async () => spec.data,
+          // A diff by feature id, removes before adds (maplibre-gl-dev.mjs:3387-3403).
+          updateData: (d: S) => {
+            const byId = new Map((spec.data?.features ?? []).map((f: S) => [f.id, f]));
+            for (const fid of d.remove ?? []) byId.delete(fid);
+            for (const f of d.add ?? []) byId.set(f.id, f);
+            spec.data = { type: 'FeatureCollection', features: [...byId.values()] };
+          },
+        });
       }
       return this.sourceHandles.get(id);
     }
@@ -449,7 +466,8 @@ function inside([x, y]: [number, number], geometry: Spec | undefined): boolean {
 /**
  * What the eye sees at a point at zoom z among the layers `ids`, bottom first. Read top
  * down: a background paints and covers what is under it; a fill of inline GeoJSON paints
- * and covers inside its polygons; a layer on tiles paints where a square of its source
+ * and covers inside its polygons that its filter keeps, read by MapLibre's own filter at
+ * the integer zoom MapLibre reads it at; a layer on tiles paints where a square of its source
  * landed with data, a square drawn for a view up to 3 zooms out and 10 in
  * (maplibre-gl-dev.mjs:5942-5945, :6148-6149, :6306-6310); a layer on a file paints
  * wherever it is shown.
@@ -469,7 +487,8 @@ function seenAt(map: InstanceType<typeof model.ModelMap>, ids: string[], z: numb
       });
       if (near) seen.push(l.id);
     } else if (src && typeof src.data === 'object') {
-      if (l.type === 'fill' && (src.data.features ?? []).some((f: Spec) => inside(point, f.geometry))) { seen.push(l.id); break; }
+      const kept = featureFilter(l.filter, `layers.${l.id}.filter`).filter;
+      if (l.type === 'fill' && (src.data.features ?? []).some((f: Spec) => inside(point, f.geometry) && kept({ zoom: view }, f as never))) { seen.push(l.id); break; }
     } else {
       seen.push(l.id);
     }
@@ -720,6 +739,37 @@ describe('the model map proves itself first (Law 31)', () => {
     expect([...map.landed.refused]).toEqual([]);
   });
 
+  it('a tile past its source\'s maxzoom names the zoom it was asked at; a forgotten address is asked again; a GeoJSON diff removes before it adds', async () => {
+    network.up = true;
+    const map = new model.ModelMap({
+      style: inline({
+        sources: {
+          sq: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+          t: { type: 'vector', maxzoom: 14, tiles: ['https://tiles-a.basemaps.cartocdn.com/{z}/{x}/{y}.mvt'] },
+        },
+        layers: [{ id: 'sq', type: 'fill', source: 'sq' }, { id: 't', type: 'line', source: 't' }],
+      }),
+      zoom: 16,
+      center: [5, 5],
+    });
+    const tiles: Spec[] = [];
+    map.on('sourcedata', (e: Spec) => { if (e.tile?.tileID) tiles.push(e.tile.tileID); });
+    await settle();
+    const [x, y] = model.squareAt([5, 5], 14);
+    expect(tiles).toEqual([{ overscaledZ: 16, canonical: { z: 14, x, y } }]);
+    map.jumpTo({});
+    await settle();
+    expect(map.asks.filter((u) => u.includes('cartocdn'))).toHaveLength(1);
+    map.forget('cartocdn');
+    map.jumpTo({});
+    await settle();
+    expect(map.asks.filter((u) => u.includes('cartocdn'))).toHaveLength(2);
+    const f = (id: string) => ({ type: 'Feature', id, properties: {}, geometry: { type: 'Point', coordinates: [0, 0] } });
+    map.getSource('sq')!.updateData({ add: [f('a'), f('b')] });
+    map.getSource('sq')!.updateData({ remove: ['a', 'b'], add: [f('a')] });
+    expect(map.sources.sq.data.features.map((g: Spec) => g.id)).toEqual(['a']);
+  });
+
   describe('what the eye sees at a point', () => {
     const square = { type: 'Polygon', coordinates: [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]] };
     const IDS = ['bg', 'f', 'sq', 't', 'top'];
@@ -768,6 +818,13 @@ describe('the model map proves itself first (Law 31)', () => {
       map.setLayoutProperty('top', 'visibility', 'visible');
       expect(seenAt(map, IDS, 6, [5, 5])).toEqual(['top']);
       expect(seenAt(map, IDS, 6, [-50, -50])).toEqual(['top']);
+    });
+
+    it('a fill paints only the polygons its filter keeps, read at the integer zoom', async () => {
+      const { map } = await made();
+      map.layers.find((l: Spec) => l.id === 'sq')!.filter = ['<=', ['zoom'], 6];
+      expect(seenAt(map, IDS, 6.9, [5, 5])).toEqual(['sq', 't']);
+      expect(seenAt(map, IDS, 7, [5, 5])).toEqual(['bg', 'f', 't']);
     });
   });
 });
@@ -864,8 +921,8 @@ describe('one land and sea at every zoom', () => {
   const LISBON: [number, number] = [-9.14, 38.72];
 
   /** Looks closer, so CARTO's tile is asked for: landed with the network up, refused without. */
-  const lookCloser = async (page: Mounted, [lng, lat]: [number, number] = SPLIT) => {
-    await page.send({ verb: 'fly_to', lat, lng, zoom: 8 });
+  const lookCloser = async (page: Mounted, [lng, lat]: [number, number] = SPLIT, zoom = 8) => {
+    await page.send({ verb: 'fly_to', lat, lng, zoom });
     vi.advanceTimersByTime(2000);
     await settle();
   };
@@ -907,6 +964,29 @@ describe('one land and sea at every zoom', () => {
     expect(network.refused).toEqual([]);
     expect(seenAt(page.map, GROUND, 8, LISBON)).toEqual(PACK);
     expect(seenAt(page.map, GROUND, 8, SPLIT)).toEqual(['background', 'water']);
+  });
+
+  it('with CARTO reached close in, then the network cut and the view 4 zooms out: the square it reached no longer stands in, so the built-in land and sea show', async () => {
+    network.up = true;
+    const page = await mount('?control=1');
+    await lookCloser(page, SPLIT, 12);
+    expect(seenAt(page.map, GROUND, 12, SPLIT)).toEqual(['background', 'water']);
+    network.up = false;
+    await lookCloser(page, SPLIT, 8);
+    expect(network.refused.filter((u) => u.includes('basemaps.cartocdn.com/vectortiles/'))).toHaveLength(1);
+    expect(seenAt(page.map, GROUND, 8, SPLIT)).toEqual(PACK);
+  });
+
+  it('with CARTO reached, then the network cut and that square asked again and refused: it shows the built-in land and sea', async () => {
+    network.up = true;
+    const page = await mount('?control=1');
+    await lookCloser(page);
+    network.up = false;
+    page.map.forget('basemaps.cartocdn.com/vectortiles/');
+    await lookCloser(page, LISBON);
+    await lookCloser(page);
+    expect(network.refused.filter((u) => u.includes('basemaps.cartocdn.com/vectortiles/'))).toHaveLength(2);
+    expect(seenAt(page.map, GROUND, 8, SPLIT)).toEqual(PACK);
   });
 
   it('with CARTO in the style and out of reach: the built-in land and sea at every zoom, CARTO\'s land never', async () => {
