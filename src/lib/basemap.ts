@@ -18,7 +18,7 @@
  *   CARTO's icons are dropped: the built-in town dots are circles.
  * - `tiles` in the page's address (the Mac app's LOCAL ONLY) leaves CARTO out.
  */
-import type { LayerSpecification, Map as MapLibreMap, SourceSpecification, StyleSpecification } from 'maplibre-gl';
+import type { ErrorEvent, GeoJSONSource, LayerSpecification, Map as MapLibreMap, SourceSpecification, StyleSpecification } from 'maplibre-gl';
 import cartoCopy from '../../public/dark-matter-style.json';
 
 /**
@@ -49,10 +49,17 @@ export function basemapNetwork(search: string): boolean {
   return !new URLSearchParams(search).has('tiles');
 }
 
-/** The pack's land and sea, which hand over to CARTO's at the floor. */
-const PACK_GROUND = ['bm-water', 'bm-land', 'bm-lakes'];
 /** CARTO's land: its one layer that paints with no tile at all. */
 const CARTO_LAND = 'background';
+/** CARTO's vector tiles, as its style names the source. */
+const CARTO_SOURCE = 'carto';
+/** One polygon per CARTO tile that landed with data, with the zoom it landed at. */
+const CARTO_SQUARES = 'carto-squares';
+/**
+ * A square paints only at zooms where MapLibre may draw its tile: its own, or standing in
+ * up to 3 zooms out or 10 in (maplibre-gl-dev.mjs:5942-5945, :6148, :6306).
+ */
+const STAND_IN_ZOOMS = ['all', ['>=', ['get', 'z'], ['-', ['zoom'], 10]], ['<=', ['get', 'z'], ['+', ['zoom'], 3]]];
 
 type AnyLayer = LayerSpecification & { minzoom?: number; maxzoom?: number; layout?: Record<string, unknown>; paint?: Record<string, unknown> };
 
@@ -107,22 +114,74 @@ export function composeBasemap(carto: StyleSpecification, opts: { network: boole
       const layer = structuredClone(l);
       layer.minzoom = Math.max(layer.minzoom ?? 0, BASEMAP_FLOOR);
       if (layer.layout) delete layer.layout['icon-image'];
-      // Hidden until CARTO's first tile lands: with no tile it would paint the whole view.
-      if (layer.id === CARTO_LAND) layer.layout = { ...layer.layout, visibility: 'none' };
+      if (layer.id === CARTO_LAND) {
+        // A background paints the whole view, CARTO's tile or none: CARTO's land paints only
+        // the squares its tiles landed (handOverToCarto), with no antialias seam between them.
+        const opacity = (layer.paint?.['background-opacity'] as number | undefined) ?? 1;
+        layers.push({
+          id: CARTO_LAND, type: 'fill', source: CARTO_SQUARES, minzoom: layer.minzoom,
+          ...(typeof layer.maxzoom === 'number' ? { maxzoom: layer.maxzoom } : {}),
+          filter: STAND_IN_ZOOMS,
+          layout: { visibility: 'none' },
+          paint: { 'fill-color': land, 'fill-opacity': opacity, 'fill-antialias': false },
+        } as AnyLayer);
+        continue;
+      }
       layers.push(layer);
     }
     Object.assign(sources, carto.sources);
+    sources[CARTO_SQUARES] = { type: 'geojson', data: { type: 'FeatureCollection', features: [] } };
   }
   return { version: 8, name: 'osiris-basemap', sources, layers };
 }
 
+/** The web-mercator square of tile z/x/y, as a lng/lat polygon with an id and a zoom. */
+function tileSquare(id: string, zoom: number, z: number, x: number, y: number): GeoJSON.Feature<GeoJSON.Polygon> {
+  const n = 2 ** z;
+  const lng = (i: number) => (i / n) * 360 - 180;
+  const lat = (j: number) => (Math.atan(Math.sinh(Math.PI * (1 - (2 * j) / n))) * 180) / Math.PI;
+  const [w, e, north, s] = [lng(x), lng(x + 1), lat(y), lat(y + 1)];
+  return { type: 'Feature', id, properties: { z: zoom }, geometry: { type: 'Polygon', coordinates: [[[w, s], [e, s], [e, north], [w, north], [w, s]]] } };
+}
+
+type TileEvent = { sourceId?: string; tile?: { tileID?: { overscaledZ?: number; canonical?: { z: number; x: number; y: number } }; latestFeatureIndex?: unknown } };
+
 /**
- * CARTO's first tile has landed: the pack's land and sea end at the floor and
- * CARTO's land shows. Called once; a second call changes nothing.
+ * CARTO's land, over the pack's land and sea, tile by tile: a CARTO tile that lands with
+ * data adds its square, and one that errors or lands empty (a 404) takes that tile's square
+ * away, so the pack's coast and sea show there. Call once, on a new map.
  */
-export function handOverToCarto(map: Pick<MapLibreMap, 'getLayer' | 'setLayerZoomRange' | 'setLayoutProperty'>): void {
-  for (const id of PACK_GROUND) if (map.getLayer(id)) map.setLayerZoomRange(id, 0, BASEMAP_FLOOR);
-  if (map.getLayer(CARTO_LAND)) map.setLayoutProperty(CARTO_LAND, 'visibility', 'visible');
+export function handOverToCarto(map: Pick<MapLibreMap, 'on' | 'getSource' | 'getLayer' | 'setLayoutProperty'>): void {
+  // Keyed by tile, not square: past CARTO's maxzoom one square is several overscaled tiles.
+  const held = new Set<string>();
+  let shown = false;
+  const mark = (e: TileEvent, landed: boolean) => {
+    const id = e.sourceId === CARTO_SOURCE ? e.tile?.tileID : undefined;
+    if (!id?.canonical) return;
+    const { z, x, y } = id.canonical;
+    const zoom = id.overscaledZ ?? z;
+    const key = `${zoom}/${z}/${x}/${y}`;
+    if (landed === held.has(key)) return;
+    // A diff, so MapLibre re-tiles only what the change touches (maplibre-gl-dev.mjs:3731, :3988).
+    const squares = map.getSource<GeoJSONSource>(CARTO_SQUARES);
+    if (!landed) {
+      held.delete(key);
+      squares?.updateData({ remove: [key] });
+      return;
+    }
+    held.add(key);
+    squares?.updateData({ add: [tileSquare(key, zoom, z, x, y)] });
+    if (!shown && map.getLayer(CARTO_LAND)) {
+      map.setLayoutProperty(CARTO_LAND, 'visibility', 'visible');
+      shown = true;
+    }
+  };
+  map.on('sourcedata', (e) => mark(e as TileEvent, Boolean((e as TileEvent).tile?.latestFeatureIndex)));
+  // A listener stops MapLibre printing errors itself, so this one prints them all.
+  map.on('error', (e: ErrorEvent) => {
+    console.error(e.error);
+    mark(e as unknown as TileEvent, false);
+  });
 }
 
 /** The style the page starts with, read from the page's own address. */

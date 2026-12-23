@@ -335,15 +335,8 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     }
     if (!map) return;
 
-    // The pack's coast stays under CARTO until CARTO's first tile with data lands: an
-    // errored tile fires no `sourcedata` with a tile, and a 404 loads empty with no
-    // feature index, so a CARTO out of reach or answering 404 never hands over.
-    const onCartoTile = (e: maplibregl.MapSourceDataEvent) => {
-      if (e.sourceId !== 'carto' || !e.tile?.latestFeatureIndex) return;
-      map.off('sourcedata', onCartoTile);
-      handOverToCarto(map);
-    };
-    map.on('sourcedata', onCartoTile);
+    // CARTO's land shows square by square, where its tiles land; the pack's shows elsewhere.
+    handOverToCarto(map);
 
     map.on('load', () => {
       mapRef.current = map;
