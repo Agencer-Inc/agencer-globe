@@ -273,6 +273,15 @@ describe('handOverToCarto, square by square', () => {
     err.mockRestore();
   });
 
+  it('a tile whose square left lands again: the square comes back', () => {
+    const m = standIn();
+    m.fire('sourcedata', { sourceId: 'carto', tile: tile(5, 3, 7) });
+    m.fire('sourcedata', { sourceId: 'carto', tile: tile(5, 3, 7, false) });
+    expect(m.squares()).toEqual([]);
+    m.fire('sourcedata', { sourceId: 'carto', tile: tile(5, 3, 7) });
+    expect(m.squares()).toHaveLength(1);
+  });
+
   it('shows CARTO\'s land once, however many squares land', () => {
     const m = standIn();
     for (const x of [0, 1, 2]) m.fire('sourcedata', { sourceId: 'carto', tile: tile(9, x, 200) });
