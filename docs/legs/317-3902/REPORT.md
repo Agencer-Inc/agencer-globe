@@ -58,7 +58,31 @@ CARTO tiles are counted on the map's own `sourcedata` and `error` events.
   the other two.
 - **Zoom 2 is fine everywhere.** CARTO is asked for nothing below zoom 6, as designed.
 
+## After the mend: CARTO blocked, taken again on 8dc497a
+
+The mend (8dc497a): the pack's water, land and lakes draw at every zoom and CARTO's land
+starts hidden; on the first `sourcedata` event naming `carto` that carries a tile, the pack's
+ground ends at zoom 6 and CARTO's land shows. Rebuilt and served on 127.0.0.1:7433, same
+daemon, same proxy refusing `*.cartocdn.com` only, same camera.
+
+| state | zoom | picture | blob id | layers in range | CARTO tiles | verdict |
+|---|---|---|---|---|---|---|
+| CARTO blocked | 2 | blocked-z2-mended.png | 80a2878e486ea4efba55f13e7768af50be095ec8 | bm-water, bm-land, bm-lakes, bm-borders, bm-country-label | none asked | RIGHT: unchanged, the pack's map |
+| CARTO blocked | 6 | blocked-z6-mended.png | b5ed13745e82ebe537054408040eed6788aa1c16 | bm-water, bm-land, bm-lakes, water, boundary_country_inner, place_country_1 | 0 landed, 15 failed | MENDED: the pack's coast, sea and islands of the Adriatic; no borders or names (the pack's end at 6, not this leg) |
+| CARTO blocked | 8 | blocked-z8-mended.png | 1f94c884bea0ec64f550d5798588a1e532b7bbb9 | bm-water, bm-land, bm-lakes, water, boundary_country_inner | 0 landed, 29 failed | MENDED: the pack's coast and islands around Split at 1:50m; no borders or names |
+| network on | 6 | on-z6-mended.png | 3e18428109fe6d6a0b53cee2c4b86fa26bfb588f | background, water, boundary_country_inner, place_country_1 | 9 landed, 0 failed | UNCHANGED: byte for byte the same picture as on-z6.png, so the hand-off fired on MapLibre's real tile event |
+
+- PIXELS RED: blocked-z6.png and blocked-z8.png. PIXELS GREEN: blocked-z6-mended.png and
+  blocked-z8-mended.png.
+- The network-on zoom 6 picture is a fourth, beyond the three the plan named: the test's map is
+  a model, and only a real MapLibre can show that a landed CARTO tile still hands over.
+- CARTO's `water` and border layers are in range at 6 and 8 with CARTO blocked, but they have no
+  tile, so they draw nothing.
+
 ## Not this leg
 
 - The edge strip at network-on zoom 6: CARTO's land colour where MapLibre drew no CARTO tile on
   the globe. It is not the blocked case and the mend does not reach it.
+- The pack's borders and names under a blocked CARTO from zoom 6: they still end at 6.
+- Tiles that fail after CARTO's first tile has landed show CARTO's land colour, as any missing
+  tile does.
