@@ -423,11 +423,18 @@ network at all. `src/lib/basemap.ts` composes the one style:
 - CARTO's street layers sit in the same style, read from
   `public/dark-matter-style.json`, and draw only from zoom 6 up. MapLibre asks
   CARTO for nothing until then.
-- At zoom 6 the hand-off is whole: with CARTO in the style the pack's sea,
-  land, lakes, borders and names all end there, and CARTO's own background,
-  water, borders and names take over. With the network on but CARTO out of
-  reach, zoom 6 and up shows CARTO's land colour with no coast, borders or
-  names; `tiles` is the offline road.
+- At zoom 6 the pack's borders and names end when CARTO is in the style, and
+  CARTO's own borders and names take over.
+- The pack's sea, land and lakes wait for CARTO. They draw at every zoom, and
+  CARTO's background (its land colour) starts hidden. When CARTO's first tile
+  that carries data lands, `handOverToCarto` ends the pack's sea, land and
+  lakes at zoom 6 and shows CARTO's background. It runs once per page, from
+  one `sourcedata` listener in `src/components/OsirisMap.tsx`. A tile carries
+  data when it lands with a feature index.
+- With the network on but CARTO out of reach, no tile lands, so zoom 6 and up
+  keeps the pack's coast, sea and lakes, with no borders or names. A CARTO tile
+  answered 404 loads empty, with no feature index, so a CARTO answering 404
+  keeps the pack's coast the same way. `tiles` is the offline road.
 - No letters or icons are fetched: with no glyphs address MapLibre draws names
   with the machine's own fonts, and town dots are circles.
 - `?tiles=local` (any value of `tiles`) leaves CARTO and the satellite out

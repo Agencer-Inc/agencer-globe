@@ -121,7 +121,7 @@ const model = vi.hoisted(() => {
       this.asks.push(to);
       this.pending++;
       fetch(to)
-        .then((r: S) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
+        .then((r: S) => { if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status }); return r.text(); })
         .then((body: string) => ok?.(body), (e: unknown) => fail?.(e))
         .finally(() => { this.pending--; this.queueCheck(); });
     }
@@ -131,6 +131,15 @@ const model = vi.hoisted(() => {
       this.layers = [...json.layers];
       // A sprite is fetched with the style, whatever the zoom (maplibre-gl-dev.mjs:14572).
       if (typeof json.sprite === 'string') this.ask(`${json.sprite}.json`, 'SpriteJSON');
+      // A tiled source with its tiles inline fires `sourcedata` (metadata, then content)
+      // with no tile a frame after load, at any zoom (maplibre-gl-dev.mjs:2400-2403, :2836-2851).
+      for (const [sourceId, src] of Object.entries(this.sources)) {
+        if (!Array.isArray(src.tiles)) continue;
+        queueMicrotask(() => {
+          this.fire('sourcedata', { dataType: 'source', sourceId, sourceDataType: 'metadata' });
+          this.fire('sourcedata', { dataType: 'source', sourceId, sourceDataType: 'content' });
+        });
+      }
       this.askInView();
       this.queueCheck();
     }
@@ -145,11 +154,22 @@ const model = vi.hoisted(() => {
         const src = this.sources[layer.source];
         if (!src) continue;
         const remote = typeof src.data === 'string' || typeof src.url === 'string' || Array.isArray(src.tiles);
-        if (typeof src.data === 'string') this.ask(new URL(src.data, window.location.href).href, 'Source');
+        const fromSource = layer.source;
+        // A GeoJSON source is tiled like any other, so its file landing lands a tile and
+        // fires `sourcedata` naming it (maplibre-gl-dev.mjs:3999, :6087-6101, :14915-14921).
+        if (typeof src.data === 'string') this.ask(new URL(src.data, window.location.href).href, 'Source',
+          () => this.fire('sourcedata', { dataType: 'source', sourceId: fromSource, tile: { latestFeatureIndex: {} }, coord: {} }));
         if (typeof src.url === 'string') this.ask(src.url, 'Source');
         if (Array.isArray(src.tiles)) {
           const z = String(Math.min(Math.floor(this.zoom), src.maxzoom ?? 22));
-          this.ask(src.tiles[0].replace('{z}', z).replace('{x}', '0').replace('{y}', '0'), 'Tile');
+          const sourceId = layer.source;
+          // A landed tile fires `sourcedata` naming its source and the tile; a failed one
+          // fires `error`, never `data` (maplibre-gl-dev.mjs:6098-6101, :14917-14921, :6018-6020).
+          // A parsed tile carries a feature index; a vector 404 loads as an empty tile with
+          // none (worker :113-117, :250; maplibre-gl-dev.mjs:2950-2952, :5186-5192).
+          const landed = (data: boolean) => this.fire('sourcedata', { dataType: 'source', sourceId, tile: { latestFeatureIndex: data ? {} : null }, coord: {} });
+          this.ask(src.tiles[0].replace('{z}', z).replace('{x}', '0').replace('{y}', '0'), 'Tile',
+            () => landed(true), (e: unknown) => { if (src.type === 'vector' && (e as { status?: number } | null)?.status === 404) landed(false); });
         }
         if (remote && layer.type === 'symbol' && layer.layout?.['text-field'] !== undefined && this.style.glyphs) {
           const stack = (layer.layout['text-font'] ?? DEFAULT_STACK.split(',')).join(',');
@@ -278,6 +298,11 @@ const model = vi.hoisted(() => {
       return this;
     }
     getLayoutProperty(id: string, k: string) { return this.getLayer(id)?.layout?.[k]; }
+    setLayerZoomRange(id: string, minzoom: number, maxzoom: number) {
+      const l = this.getLayer(id);
+      if (l) { l.minzoom = minzoom; l.maxzoom = maxzoom; this.askInView(); this.queueCheck(); }
+      return this;
+    }
     setPaintProperty(id: string, k: string, v: unknown) { const l = this.getLayer(id); if (l) l.paint = { ...l.paint, [k]: v }; return this; }
     getPaintProperty(id: string, k: string) { return this.getLayer(id)?.paint?.[k]; }
     setFilter(id: string, f: unknown) { const l = this.getLayer(id); if (l) l.filter = f; return this; }
@@ -349,15 +374,16 @@ const offMac = (url: string) => !model.ON_MAC.has(new URL(url, window.location.h
 /** The network, refused: every host off this Mac rejects the way a dead link
  *  does. The page's own server answers /basemap/ from the made-up pack and 404s
  *  the rest. A plain object, not a Response, so no stream timer is involved. */
-const network = { up: false, refused: [] as string[], served: [] as string[] };
+const network = { up: false, cartoMissing: false, refused: [] as string[], served: [] as string[] };
 /** `up` answers CARTO as the live network would: its style from the fork's own
- *  copy (public/dark-matter-style.json), anything else on its hosts empty. */
+ *  copy (public/dark-matter-style.json), anything else on its hosts empty, or
+ *  404 when `cartoMissing`. */
 const CARTO_COPY = readFileSync(join(REPO, 'public', 'dark-matter-style.json'), 'utf8');
 function refusingFetch(input: unknown): Promise<unknown> {
   const url = new URL(String(input), window.location.href);
   let body: string | null = null;
   if (network.up && url.hostname.endsWith('cartocdn.com')) {
-    body = url.pathname.endsWith('/style.json') ? CARTO_COPY : '{}';
+    body = url.pathname.endsWith('/style.json') ? CARTO_COPY : network.cartoMissing ? null : '{}';
   } else if (!model.ON_MAC.has(url.hostname)) {
     network.refused.push(url.href);
     return Promise.reject(new TypeError(`network refused: ${url.hostname}`));
@@ -451,6 +477,7 @@ beforeEach(() => {
     () => new Proxy({}, { get: (_t, k) => (k === 'measureText' ? () => ({ width: 1 }) : k === 'getImageData' ? () => ({ data: new Uint8ClampedArray(4) }) : () => undefined), set: () => true }) as never,
   );
   network.up = false;
+  network.cartoMissing = false;
   network.refused.length = 0;
   network.served.length = 0;
   model.ModelMap.all.length = 0;
@@ -522,6 +549,81 @@ describe('the model map proves itself first (Law 31)', () => {
     map.jumpTo({ zoom: 6 });
     await settle();
     expect(map.asks).toEqual(['https://t.example/6/0/0.mvt']);
+  });
+
+  it('every tiled source fires sourcedata with no tile at load; a landed tile fires one with it, a refused one none', async () => {
+    network.up = true;
+    const map = new model.ModelMap({
+      style: inline({
+        sources: {
+          landed: { type: 'vector', tiles: ['https://tiles-a.basemaps.cartocdn.com/{z}/{x}/{y}.mvt'] },
+          refused: { type: 'vector', tiles: ['https://t.example/{z}/{x}/{y}.mvt'] },
+        },
+        layers: [{ id: 'l', type: 'line', source: 'landed' }, { id: 'r', type: 'line', source: 'refused' }],
+      }),
+      zoom: 6,
+    });
+    const tiles: string[] = [];
+    const bare: string[] = [];
+    const withData: string[] = [];
+    map.on('sourcedata', (e: Spec) => {
+      (e.tile ? tiles : bare).push(e.sourceId);
+      if (e.tile?.latestFeatureIndex) withData.push(e.sourceId);
+    });
+    await settle();
+    expect(map.asks).toHaveLength(2);
+    expect(network.refused).toEqual(['https://t.example/6/0/0.mvt']);
+    expect(bare).toEqual(['landed', 'landed', 'refused', 'refused']);
+    expect(tiles).toEqual(['landed']);
+    expect(withData).toEqual(['landed']);
+  });
+
+  it('a GeoJSON source whose file lands fires sourcedata with a tile, naming itself; a refused one none', async () => {
+    const map = new model.ModelMap({
+      style: inline({
+        sources: {
+          a: { type: 'geojson', data: '/basemap/land.json' },
+          gone: { type: 'geojson', data: 'https://t.example/gone.json' },
+        },
+        layers: [{ id: 'a', type: 'fill', source: 'a' }, { id: 'g', type: 'fill', source: 'gone' }],
+      }),
+      zoom: 6,
+    });
+    const tiles: string[] = [];
+    map.on('sourcedata', (e: Spec) => { if (e.tile) tiles.push(e.sourceId); });
+    await settle();
+    expect(network.served).toEqual(['/basemap/land.json']);
+    expect(network.refused).toEqual(['https://t.example/gone.json']);
+    expect(tiles).toEqual(['a']);
+  });
+
+  it('a vector tile answered 404 lands empty, firing sourcedata with a tile that carries no data; a raster 404 and a refused tile none', async () => {
+    const map = new model.ModelMap({
+      style: inline({
+        sources: {
+          missing: { type: 'vector', tiles: ['/no-such-tiles/{z}/{x}/{y}.mvt'] },
+          picture: { type: 'raster', tiles: ['/no-such-raster/{z}/{x}/{y}.png'] },
+          refused: { type: 'vector', tiles: ['https://t.example/{z}/{x}/{y}.mvt'] },
+        },
+        layers: [
+          { id: 'm', type: 'line', source: 'missing' },
+          { id: 'p', type: 'raster', source: 'picture' },
+          { id: 'r', type: 'line', source: 'refused' },
+        ],
+      }),
+      zoom: 6,
+    });
+    const tiles: string[] = [];
+    const withData: string[] = [];
+    map.on('sourcedata', (e: Spec) => {
+      if (e.tile) tiles.push(e.sourceId);
+      if (e.tile?.latestFeatureIndex) withData.push(e.sourceId);
+    });
+    await settle();
+    expect(map.asks).toEqual(['/no-such-tiles/6/0/0.mvt', '/no-such-raster/6/0/0.png', 'https://t.example/6/0/0.mvt']);
+    expect(network.refused).toEqual(['https://t.example/6/0/0.mvt']);
+    expect(tiles).toEqual(['missing']);
+    expect(withData).toEqual([]);
   });
 });
 
@@ -613,8 +715,18 @@ describe('one land and sea at every zoom', () => {
   const painted = (page: Mounted, z: number) =>
     GROUND.filter((id) => { const l = page.map.getLayer(id); return l !== undefined && model.shown(l, z); });
 
+  /** Looks closer, so CARTO's tile is asked for: landed with the network up, refused without. */
+  const lookCloser = async (page: Mounted) => {
+    await page.send({ verb: 'fly_to', lat: 43.508, lng: 16.44, zoom: 8 });
+    vi.advanceTimersByTime(2000);
+    await settle();
+  };
+
   it('with CARTO in the style: the built-in land and sea below zoom 6, only CARTO\'s from 6', async () => {
+    network.up = true;
     const page = await mount('?control=1');
+    await lookCloser(page);
+    expect(page.map.asks.some((u) => u.includes('basemaps.cartocdn.com/vectortiles/'))).toBe(true);
     const carto = ['background', 'water'];
     expect(ZOOMS.map((z) => [z, painted(page, z)])).toEqual([
       [1.8, PACK],
@@ -622,6 +734,37 @@ describe('one land and sea at every zoom', () => {
       [6, carto],
       [8, carto],
       [14, carto],
+    ]);
+  });
+
+  it('with CARTO in the style and out of reach: the built-in land and sea at every zoom, CARTO\'s land never', async () => {
+    const page = await mount('?control=1');
+    await lookCloser(page);
+    expect(network.refused.some((u) => u.includes('basemaps.cartocdn.com/vectortiles/'))).toBe(true);
+    // CARTO's water is in range from 6 but has no tile to draw.
+    expect(ZOOMS.map((z) => [z, painted(page, z)])).toEqual([
+      [1.8, PACK],
+      [5.99, PACK],
+      [6, [...PACK, 'water']],
+      [8, [...PACK, 'water']],
+      [14, [...PACK, 'water']],
+    ]);
+  });
+
+  it('with CARTO in the style and its tiles answered 404: the built-in land and sea at every zoom, CARTO\'s land never', async () => {
+    network.up = true;
+    network.cartoMissing = true;
+    const page = await mount('?control=1');
+    await lookCloser(page);
+    expect(page.map.asks.some((u) => u.includes('basemaps.cartocdn.com/vectortiles/'))).toBe(true);
+    expect(network.refused).toEqual([]);
+    // A 404 loads an empty tile: CARTO's water is in range from 6 with nothing to draw.
+    expect(ZOOMS.map((z) => [z, painted(page, z)])).toEqual([
+      [1.8, PACK],
+      [5.99, PACK],
+      [6, [...PACK, 'water']],
+      [8, [...PACK, 'water']],
+      [14, [...PACK, 'water']],
     ]);
   });
 

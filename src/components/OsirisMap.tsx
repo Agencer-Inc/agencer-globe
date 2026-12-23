@@ -18,7 +18,7 @@ import { attachTerrain, type TerrainStatus } from '@/lib/map-terrain';
 import { applyMapProjection } from '@/lib/map-projection';
 import { lookFromAddress } from '@/lib/look';
 import { routeTileRequest, tileProxyEnabled } from '@/lib/tile-request';
-import { basemapNetwork, basemapStyle } from '@/lib/basemap';
+import { basemapNetwork, basemapStyle, handOverToCarto } from '@/lib/basemap';
 import { genericLayers, popupLayers, popupLayerIds } from '@/lib/layers-catalog';
 import {
   paintIds, paintLayerIds, circlePaint, labelLayout, labelPaint, rowsToFeatureCollection,
@@ -334,6 +334,16 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       }
     }
     if (!map) return;
+
+    // The pack's coast stays under CARTO until CARTO's first tile with data lands: an
+    // errored tile fires no `sourcedata` with a tile, and a 404 loads empty with no
+    // feature index, so a CARTO out of reach or answering 404 never hands over.
+    const onCartoTile = (e: maplibregl.MapSourceDataEvent) => {
+      if (e.sourceId !== 'carto' || !e.tile?.latestFeatureIndex) return;
+      map.off('sourcedata', onCartoTile);
+      handOverToCarto(map);
+    };
+    map.on('sourcedata', onCartoTile);
 
     map.on('load', () => {
       mapRef.current = map;

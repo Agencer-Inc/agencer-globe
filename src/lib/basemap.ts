@@ -18,7 +18,7 @@
  *   CARTO's icons are dropped: the built-in town dots are circles.
  * - `tiles` in the page's address (the Mac app's LOCAL ONLY) leaves CARTO out.
  */
-import type { LayerSpecification, SourceSpecification, StyleSpecification } from 'maplibre-gl';
+import type { LayerSpecification, Map as MapLibreMap, SourceSpecification, StyleSpecification } from 'maplibre-gl';
 import cartoCopy from '../../public/dark-matter-style.json';
 
 /**
@@ -49,6 +49,11 @@ export function basemapNetwork(search: string): boolean {
   return !new URLSearchParams(search).has('tiles');
 }
 
+/** The pack's land and sea, which hand over to CARTO's at the floor. */
+const PACK_GROUND = ['bm-water', 'bm-land', 'bm-lakes'];
+/** CARTO's land: its one layer that paints with no tile at all. */
+const CARTO_LAND = 'background';
+
 type AnyLayer = LayerSpecification & { minzoom?: number; maxzoom?: number; layout?: Record<string, unknown>; paint?: Record<string, unknown> };
 
 export function composeBasemap(carto: StyleSpecification, opts: { network: boolean; origin: string }): StyleSpecification {
@@ -73,9 +78,10 @@ export function composeBasemap(carto: StyleSpecification, opts: { network: boole
   const layers = [
     // With CARTO in the style its own land (its background) and sea take over at the
     // floor: past it the 1:50m coast would paint real land as sea under CARTO's streets.
-    { id: 'bm-water', type: 'background', ...labelsEnd, paint: { 'background-color': water } },
-    { id: 'bm-land', type: 'fill', source: 'bm-land', ...labelsEnd, paint: { 'fill-color': land } },
-    { id: 'bm-lakes', type: 'fill', source: 'bm-lakes', ...labelsEnd, paint: { 'fill-color': water } },
+    // That waits for CARTO's first tile (handOverToCarto), so a CARTO out of reach keeps the coast.
+    { id: 'bm-water', type: 'background', paint: { 'background-color': water } },
+    { id: 'bm-land', type: 'fill', source: 'bm-land', paint: { 'fill-color': land } },
+    { id: 'bm-lakes', type: 'fill', source: 'bm-lakes', paint: { 'fill-color': water } },
     // CARTO's own country borders take over at the floor, as its names do.
     { id: 'bm-borders', type: 'line', source: 'bm-borders', ...labelsEnd, layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: paint('boundary_country_inner') },
     {
@@ -101,11 +107,22 @@ export function composeBasemap(carto: StyleSpecification, opts: { network: boole
       const layer = structuredClone(l);
       layer.minzoom = Math.max(layer.minzoom ?? 0, BASEMAP_FLOOR);
       if (layer.layout) delete layer.layout['icon-image'];
+      // Hidden until CARTO's first tile lands: with no tile it would paint the whole view.
+      if (layer.id === CARTO_LAND) layer.layout = { ...layer.layout, visibility: 'none' };
       layers.push(layer);
     }
     Object.assign(sources, carto.sources);
   }
   return { version: 8, name: 'osiris-basemap', sources, layers };
+}
+
+/**
+ * CARTO's first tile has landed: the pack's land and sea end at the floor and
+ * CARTO's land shows. Called once; a second call changes nothing.
+ */
+export function handOverToCarto(map: Pick<MapLibreMap, 'getLayer' | 'setLayerZoomRange' | 'setLayoutProperty'>): void {
+  for (const id of PACK_GROUND) if (map.getLayer(id)) map.setLayerZoomRange(id, 0, BASEMAP_FLOOR);
+  if (map.getLayer(CARTO_LAND)) map.setLayoutProperty(CARTO_LAND, 'visibility', 'visible');
 }
 
 /** The style the page starts with, read from the page's own address. */
