@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { validateStyleMin } from '@maplibre/maplibre-gl-style-spec';
 import type { StyleSpecification } from 'maplibre-gl';
 import cartoCopy from '../../public/dark-matter-style.json';
 import { config } from '../middleware';
-import { BASEMAP_FILES, BASEMAP_FLOOR, basemapNetwork, basemapStyle, composeBasemap } from './basemap';
+import { BASEMAP_FILES, BASEMAP_FLOOR, basemapNetwork, basemapStyle, composeBasemap, handOverToCarto } from './basemap';
 import { PACK_FILES } from '../../tools/prepare-basemap.mjs';
 
 /**
@@ -112,6 +112,107 @@ describe('the composed style', () => {
     const cartoIn = (on.layers as Layer[]).filter((l) => l.source === 'carto');
     expect(cartoIn).toHaveLength(shownFromFloor.length);
     expect((off.layers as Layer[]).filter((l) => l.source === 'carto')).toEqual([]);
+  });
+
+  it('paints CARTO\'s land as a fill of the squares CARTO landed, in CARTO\'s background paint, seamless, hidden, from the floor up', () => {
+    const cartoBackground = (CARTO.layers as Array<Layer & { id: string; paint?: Record<string, unknown> }>).find((l) => l.type === 'background')!;
+    expect((on.layers as Array<Layer & { id: string }>).find((l) => l.id === cartoBackground.id)).toEqual({
+      id: cartoBackground.id, type: 'fill', source: 'carto-squares', minzoom: BASEMAP_FLOOR,
+      layout: { visibility: 'none' },
+      paint: { 'fill-color': cartoBackground.paint!['background-color'], 'fill-opacity': cartoBackground.paint!['background-opacity'], 'fill-antialias': false },
+    });
+    expect(on.sources['carto-squares']).toEqual({ type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    expect(off.sources['carto-squares']).toBeUndefined();
+  });
+
+  it('keeps the pack\'s land and sea at every zoom', () => {
+    for (const id of ['bm-water', 'bm-land', 'bm-lakes']) {
+      const l = (on.layers as Array<Layer & { id: string }>).find((x) => x.id === id)!;
+      expect([l.minzoom, l.maxzoom], id).toEqual([undefined, undefined]);
+    }
+  });
+});
+
+describe('handOverToCarto, square by square', () => {
+  type Ev = Record<string, unknown>;
+  /** A map that records what the hand-off asks of it. */
+  function standIn() {
+    const listeners: Record<string, Array<(e: Ev) => void>> = {};
+    const drawn: Array<{ features: Array<{ geometry: { coordinates: number[][][] } }> }> = [];
+    const layout: unknown[][] = [];
+    const map = {
+      on: (type: string, fn: (e: Ev) => void) => { (listeners[type] ??= []).push(fn); return map; },
+      getSource: (id: string) => (id === 'carto-squares' ? { setData: (d: never) => { drawn.push(d); } } : undefined),
+      getLayer: (id: string) => (id === 'background' ? { id } : undefined),
+      setLayoutProperty: (...a: unknown[]) => { layout.push(a); return map; },
+    };
+    handOverToCarto(map as never);
+    const fire = (type: string, e: Ev) => { for (const fn of listeners[type] ?? []) fn(e); };
+    const squares = () => (drawn.at(-1)?.features ?? []).map((f) => f.geometry.coordinates[0]);
+    return { fire, drawn, layout, squares };
+  }
+  const tile = (z: number, x: number, y: number, data = true) => ({ tileID: { canonical: { z, x, y } }, latestFeatureIndex: data ? {} : null });
+  /** The web-mercator top edge of the world, the north of every y=0 square. */
+  const TOP = 85.0511287798066;
+  const close = (ring: number[][] | undefined, want: number[][]) => {
+    expect(ring).toHaveLength(want.length);
+    want.forEach(([lng, lat], i) => { expect(ring![i][0]).toBeCloseTo(lng, 9); expect(ring![i][1]).toBeCloseTo(lat, 9); });
+  };
+
+  it('a CARTO tile with data draws its own square and shows CARTO\'s land; landing again draws nothing new', () => {
+    const m = standIn();
+    m.fire('sourcedata', { sourceId: 'carto', tile: tile(1, 0, 0) });
+    expect(m.squares()).toHaveLength(1);
+    close(m.squares()[0], [[-180, 0], [0, 0], [0, TOP], [-180, TOP], [-180, 0]]);
+    expect(m.layout).toEqual([['background', 'visibility', 'visible']]);
+    m.fire('sourcedata', { sourceId: 'carto', tile: tile(1, 0, 0) });
+    expect(m.drawn).toHaveLength(1);
+  });
+
+  it('a held square whose tile errors leaves, and the error is printed', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const m = standIn();
+    m.fire('sourcedata', { sourceId: 'carto', tile: tile(2, 1, 1) });
+    m.fire('sourcedata', { sourceId: 'carto', tile: tile(2, 3, 3) });
+    const refused = new Error('refused');
+    m.fire('error', { error: refused, sourceId: 'carto', tile: tile(2, 1, 1, false) });
+    expect(m.squares()).toHaveLength(1);
+    close(m.squares()[0], [[90, -TOP], [180, -TOP], [180, -66.51326044311186], [90, -66.51326044311186], [90, -TOP]]);
+    expect(err).toHaveBeenCalledWith(refused);
+    err.mockRestore();
+  });
+
+  it('a held square whose tile lands empty (a 404) leaves', () => {
+    const m = standIn();
+    m.fire('sourcedata', { sourceId: 'carto', tile: tile(3, 4, 2) });
+    expect(m.squares()).toHaveLength(1);
+    m.fire('sourcedata', { sourceId: 'carto', tile: tile(3, 4, 2, false) });
+    expect(m.drawn).toHaveLength(2);
+    expect(m.squares()).toEqual([]);
+  });
+
+  it('another source, a tile-less event or a square never held changes nothing', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const m = standIn();
+    m.fire('sourcedata', { sourceId: 'bm-land', tile: tile(1, 0, 0) });
+    m.fire('sourcedata', { sourceId: 'carto' });
+    m.fire('sourcedata', { sourceId: 'carto', tile: tile(4, 1, 1, false) });
+    m.fire('error', { error: new Error('x'), sourceId: 'terrain', tile: tile(1, 0, 0) });
+    m.fire('error', { error: new Error('y'), sourceId: 'carto', tile: tile(4, 1, 1) });
+    expect(m.drawn).toEqual([]);
+    expect(m.layout).toEqual([]);
+    err.mockRestore();
+  });
+
+  it('every map error is printed, as MapLibre prints it when nobody listens', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const m = standIn();
+    const a = new Error('style');
+    const b = new Error('terrain tile');
+    m.fire('error', { error: a });
+    m.fire('error', { error: b, sourceId: 'terrain', tile: tile(1, 0, 0) });
+    expect(err.mock.calls).toEqual([[a], [b]]);
+    err.mockRestore();
   });
 });
 

@@ -46,6 +46,13 @@ const model = vi.hoisted(() => {
     !(typeof l.minzoom === 'number' && z < l.minzoom) &&
     !(typeof l.maxzoom === 'number' && z >= l.maxzoom) &&
     l.layout?.visibility !== 'none';
+  /** The web-mercator tile square [x, y] at zoom z that holds a point. */
+  const squareAt = ([lng, lat]: [number, number], z: number): [number, number] => {
+    const n = 2 ** z;
+    const clamp = (v: number) => Math.min(n - 1, Math.max(0, Math.floor(v)));
+    const r = (lat * Math.PI) / 180;
+    return [clamp(((lng + 180) / 360) * n), clamp(((1 - Math.asinh(Math.tan(r)) / Math.PI) / 2) * n)];
+  };
   /** A stand-in for what the load rule does not touch (Popup, Marker, the
    *  map's input handlers): every member is callable and returns itself. */
   const chain = () => {
@@ -65,6 +72,8 @@ const model = vi.hoisted(() => {
     unknown = new Set<string>();
     style: S | null = null;
     sources: Record<string, S> = {};
+    /** Per tiled source, the squares `z/x/y` whose tile landed with data. */
+    landed: Record<string, Set<string>> = {};
     layers: S[] = [];
     zoom: number;
     pitch: number;
@@ -161,15 +170,34 @@ const model = vi.hoisted(() => {
           () => this.fire('sourcedata', { dataType: 'source', sourceId: fromSource, tile: { latestFeatureIndex: {} }, coord: {} }));
         if (typeof src.url === 'string') this.ask(src.url, 'Source');
         if (Array.isArray(src.tiles)) {
-          const z = String(Math.min(Math.floor(this.zoom), src.maxzoom ?? 22));
+          // MapLibre asks every square covering the view (maplibre-gl-dev.mjs:6227-6235); the
+          // model asks the one under the camera's centre.
+          const z = Math.min(Math.floor(this.zoom), src.maxzoom ?? 22);
+          const [x, y] = squareAt([this.center.lng, this.center.lat], z);
+          const key = `${z}/${x}/${y}`;
           const sourceId = layer.source;
+          const held = (this.landed[sourceId] ??= new Set());
+          const tile = (data: boolean) => ({ tileID: { canonical: { z, x, y } }, latestFeatureIndex: data ? {} : null });
           // A landed tile fires `sourcedata` naming its source and the tile; a failed one
           // fires `error`, never `data` (maplibre-gl-dev.mjs:6098-6101, :14917-14921, :6018-6020).
           // A parsed tile carries a feature index; a vector 404 loads as an empty tile with
           // none (worker :113-117, :250; maplibre-gl-dev.mjs:2950-2952, :5186-5192).
-          const landed = (data: boolean) => this.fire('sourcedata', { dataType: 'source', sourceId, tile: { latestFeatureIndex: data ? {} : null }, coord: {} });
-          this.ask(src.tiles[0].replace('{z}', z).replace('{x}', '0').replace('{y}', '0'), 'Tile',
-            () => landed(true), (e: unknown) => { if (src.type === 'vector' && (e as { status?: number } | null)?.status === 404) landed(false); });
+          const landed = (data: boolean) => {
+            if (data) held.add(key); else held.delete(key);
+            this.fire('sourcedata', { dataType: 'source', sourceId, tile: tile(data), coord: tile(data).tileID });
+          };
+          const failed = (e: unknown) => {
+            held.delete(key);
+            this.errors.push(`tile ${sourceId} ${key}: ${e}`);
+            this.fire('error', { error: e, sourceId, tile: tile(false) });
+          };
+          this.ask(src.tiles[0].replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y)), 'Tile',
+            () => landed(true), (e: unknown) => {
+              // Any 404 fires no `error` (maplibre-gl-dev.mjs:6020).
+              if ((e as { status?: number } | null)?.status !== 404) failed(e);
+              else if (src.type === 'vector') landed(false);
+              else held.delete(key);
+            });
         }
         if (remote && layer.type === 'symbol' && layer.layout?.['text-field'] !== undefined && this.style.glyphs) {
           const stack = (layer.layout['text-font'] ?? DEFAULT_STACK.split(',')).join(',');
@@ -327,7 +355,7 @@ const model = vi.hoisted(() => {
   class Popup { constructor() { return chain() as Popup; } }
   class Marker { constructor() { return chain() as Marker; } }
   class GeoJSONSource {}
-  return { ModelMap, Popup, Marker, GeoJSONSource, ON_MAC, shown };
+  return { ModelMap, Popup, Marker, GeoJSONSource, ON_MAC, shown, squareAt };
 });
 
 vi.mock('maplibre-gl', () => ({
@@ -403,6 +431,50 @@ function refusingFetch(input: unknown): Promise<unknown> {
 /** Lets every queued promise, map event and React update run. No timer moves. */
 async function settle() {
   for (let i = 0; i < 60; i++) await act(async () => { await Promise.resolve(); });
+}
+
+/** Whether a point lies inside a polygon's outer ring (holes are not read). */
+function inside([x, y]: [number, number], geometry: Spec | undefined): boolean {
+  if (geometry?.type !== 'Polygon') return false;
+  const ring: number[][] = geometry.coordinates[0];
+  let hit = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
+  }
+  return hit;
+}
+
+/**
+ * What the eye sees at a point at zoom z among the layers `ids`, bottom first. Read top
+ * down: a background paints and covers what is under it; a fill of inline GeoJSON paints
+ * and covers inside its polygons; a layer on tiles paints where a square of its source
+ * landed with data, a square drawn for a view up to 3 zooms out and 10 in
+ * (maplibre-gl-dev.mjs:5942-5945, :6148-6149, :6306-6310); a layer on a file paints
+ * wherever it is shown.
+ */
+function seenAt(map: InstanceType<typeof model.ModelMap>, ids: string[], z: number, point: [number, number]): string[] {
+  const seen: string[] = [];
+  const view = Math.floor(z);
+  for (const l of [...map.layers].reverse()) {
+    if (!ids.includes(l.id) || !model.shown(l, z)) continue;
+    if (l.type === 'background') { seen.push(l.id); break; }
+    const src: Spec | undefined = map.sources[l.source];
+    if (Array.isArray(src?.tiles)) {
+      const near = [...(map.landed[l.source] ?? [])].some((key) => {
+        const [sz, sx, sy] = key.split('/').map(Number);
+        const [px, py] = model.squareAt(point, sz);
+        return sz >= view - 10 && sz <= view + 3 && px === sx && py === sy;
+      });
+      if (near) seen.push(l.id);
+    } else if (src && typeof src.data === 'object') {
+      if (l.type === 'fill' && (src.data.features ?? []).some((f: Spec) => inside(point, f.geometry))) { seen.push(l.id); break; }
+    } else {
+      seen.push(l.id);
+    }
+  }
+  return seen.reverse();
 }
 
 type Mounted = {
@@ -548,7 +620,7 @@ describe('the model map proves itself first (Law 31)', () => {
     expect(map.asks).toEqual([]);
     map.jumpTo({ zoom: 6 });
     await settle();
-    expect(map.asks).toEqual(['https://t.example/6/0/0.mvt']);
+    expect(map.asks).toEqual(['https://t.example/6/32/32.mvt']);
   });
 
   it('every tiled source fires sourcedata with no tile at load; a landed tile fires one with it, a refused one none', async () => {
@@ -572,7 +644,7 @@ describe('the model map proves itself first (Law 31)', () => {
     });
     await settle();
     expect(map.asks).toHaveLength(2);
-    expect(network.refused).toEqual(['https://t.example/6/0/0.mvt']);
+    expect(network.refused).toEqual(['https://t.example/6/32/32.mvt']);
     expect(bare).toEqual(['landed', 'landed', 'refused', 'refused']);
     expect(tiles).toEqual(['landed']);
     expect(withData).toEqual(['landed']);
@@ -620,10 +692,83 @@ describe('the model map proves itself first (Law 31)', () => {
       if (e.tile?.latestFeatureIndex) withData.push(e.sourceId);
     });
     await settle();
-    expect(map.asks).toEqual(['/no-such-tiles/6/0/0.mvt', '/no-such-raster/6/0/0.png', 'https://t.example/6/0/0.mvt']);
-    expect(network.refused).toEqual(['https://t.example/6/0/0.mvt']);
+    expect(map.asks).toEqual(['/no-such-tiles/6/32/32.mvt', '/no-such-raster/6/32/32.png', 'https://t.example/6/32/32.mvt']);
+    expect(network.refused).toEqual(['https://t.example/6/32/32.mvt']);
     expect(tiles).toEqual(['missing']);
     expect(withData).toEqual([]);
+  });
+
+  it('a tile is the square under the camera\'s centre; a refused one fires error naming its source and square, and only a landed square is held', async () => {
+    network.up = true;
+    const map = new model.ModelMap({
+      style: inline({
+        sources: {
+          landed: { type: 'vector', tiles: ['https://tiles-a.basemaps.cartocdn.com/{z}/{x}/{y}.mvt'] },
+          refused: { type: 'vector', tiles: ['https://t.example/{z}/{x}/{y}.mvt'] },
+        },
+        layers: [{ id: 'l', type: 'line', source: 'landed' }, { id: 'r', type: 'line', source: 'refused' }],
+      }),
+      zoom: 8,
+      center: [-9.14, 38.72],
+    });
+    const errors: Spec[] = [];
+    map.on('error', (e: Spec) => errors.push({ sourceId: e.sourceId, square: e.tile?.tileID?.canonical, data: e.tile?.latestFeatureIndex }));
+    await settle();
+    expect(network.refused).toEqual(['https://t.example/8/121/98.mvt']);
+    expect(errors).toEqual([{ sourceId: 'refused', square: { z: 8, x: 121, y: 98 }, data: null }]);
+    expect([...map.landed.landed]).toEqual(['8/121/98']);
+    expect([...map.landed.refused]).toEqual([]);
+  });
+
+  describe('what the eye sees at a point', () => {
+    const square = { type: 'Polygon', coordinates: [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]] };
+    const IDS = ['bg', 'f', 'sq', 't', 'top'];
+    const made = async () => {
+      network.up = true;
+      const map = new model.ModelMap({
+        style: inline({
+          sources: {
+            f: { type: 'geojson', data: '/basemap/land.json' },
+            sq: { type: 'geojson', data: { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: square }] } },
+            t: { type: 'vector', tiles: ['https://tiles-a.basemaps.cartocdn.com/{z}/{x}/{y}.mvt'] },
+          },
+          layers: [
+            { id: 'bg', type: 'background' },
+            { id: 'f', type: 'fill', source: 'f' },
+            { id: 'sq', type: 'fill', source: 'sq' },
+            { id: 't', type: 'line', source: 't' },
+            { id: 'top', type: 'background', layout: { visibility: 'none' } },
+          ],
+        }),
+        zoom: 6,
+        center: [5, 5],
+      });
+      await settle();
+      // Wrapped: the model answers any unknown key, `then` too, so a bare map would be awaited as a promise.
+      return { map };
+    };
+
+    it('known-right: inside the polygon and the landed square, the tile and the polygon over it; outside both, the file over the background', async () => {
+      const { map } = await made();
+      expect([...map.landed.t]).toEqual(['6/32/31']);
+      expect(seenAt(map, IDS, 6, [5, 5])).toEqual(['sq', 't']);
+      expect(seenAt(map, IDS, 6, [-50, -50])).toEqual(['bg', 'f']);
+      expect(seenAt(map, IDS, 6, [5, -5])).toEqual(['bg', 'f']);
+    });
+
+    it('a landed square stands in for a view up to 3 zooms out and 10 in, no further', async () => {
+      const { map } = await made();
+      expect([2, 3, 16, 17].map((z) => [z, seenAt(map, IDS, z, [5, 5])])).toEqual([
+        [2, ['sq']], [3, ['sq', 't']], [16, ['sq', 't']], [17, ['sq']],
+      ]);
+    });
+
+    it('known-wrong: a background on top covers everything under it', async () => {
+      const { map } = await made();
+      map.setLayoutProperty('top', 'visibility', 'visible');
+      expect(seenAt(map, IDS, 6, [5, 5])).toEqual(['top']);
+      expect(seenAt(map, IDS, 6, [-50, -50])).toEqual(['top']);
+    });
   });
 });
 
@@ -715,9 +860,12 @@ describe('one land and sea at every zoom', () => {
   const painted = (page: Mounted, z: number) =>
     GROUND.filter((id) => { const l = page.map.getLayer(id); return l !== undefined && model.shown(l, z); });
 
+  const SPLIT: [number, number] = [16.44, 43.508];
+  const LISBON: [number, number] = [-9.14, 38.72];
+
   /** Looks closer, so CARTO's tile is asked for: landed with the network up, refused without. */
-  const lookCloser = async (page: Mounted) => {
-    await page.send({ verb: 'fly_to', lat: 43.508, lng: 16.44, zoom: 8 });
+  const lookCloser = async (page: Mounted, [lng, lat]: [number, number] = SPLIT) => {
+    await page.send({ verb: 'fly_to', lat, lng, zoom: 8 });
     vi.advanceTimersByTime(2000);
     await settle();
   };
@@ -728,13 +876,37 @@ describe('one land and sea at every zoom', () => {
     await lookCloser(page);
     expect(page.map.asks.some((u) => u.includes('basemaps.cartocdn.com/vectortiles/'))).toBe(true);
     const carto = ['background', 'water'];
-    expect(ZOOMS.map((z) => [z, painted(page, z)])).toEqual([
+    expect(ZOOMS.map((z) => [z, seenAt(page.map, GROUND, z, SPLIT)])).toEqual([
       [1.8, PACK],
       [5.99, PACK],
       [6, carto],
       [8, carto],
       [14, carto],
     ]);
+  });
+
+  it('with CARTO reached, then the network cut: a square CARTO refuses shows the built-in land and sea, the square it reached CARTO\'s', async () => {
+    network.up = true;
+    const page = await mount('?control=1');
+    await lookCloser(page);
+    network.up = false;
+    await lookCloser(page, LISBON);
+    expect(page.map.asks.filter((u) => u.includes('basemaps.cartocdn.com/vectortiles/'))).toHaveLength(2);
+    expect(network.refused.filter((u) => u.includes('basemaps.cartocdn.com/vectortiles/'))).toHaveLength(1);
+    expect(seenAt(page.map, GROUND, 8, LISBON)).toEqual(PACK);
+    expect(seenAt(page.map, GROUND, 8, SPLIT)).toEqual(['background', 'water']);
+  });
+
+  it('with CARTO reached, then a square answered 404: that square shows the built-in land and sea, the square it reached CARTO\'s', async () => {
+    network.up = true;
+    const page = await mount('?control=1');
+    await lookCloser(page);
+    network.cartoMissing = true;
+    await lookCloser(page, LISBON);
+    expect(page.map.asks.filter((u) => u.includes('basemaps.cartocdn.com/vectortiles/'))).toHaveLength(2);
+    expect(network.refused).toEqual([]);
+    expect(seenAt(page.map, GROUND, 8, LISBON)).toEqual(PACK);
+    expect(seenAt(page.map, GROUND, 8, SPLIT)).toEqual(['background', 'water']);
   });
 
   it('with CARTO in the style and out of reach: the built-in land and sea at every zoom, CARTO\'s land never', async () => {
