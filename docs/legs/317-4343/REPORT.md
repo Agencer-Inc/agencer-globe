@@ -119,6 +119,7 @@ After the batch, both suites pass 55 of 55.
   Whether CARTO ever sends one is unchecked.
 - Debt: the pack's ground now draws at every zoom under CARTO's opaque land. That costs
   overdraw and worker tiling, and nobody has measured it.
-- Debt: a held square leaves one worker round trip after MapLibre stops drawing its tile, a
-  short flash of flat land. A new square shows CARTO's streets on the pack's ground for the
-  same window before it lands.
+- Debt: a held square leaves two worker round trips after MapLibre stops drawing its tile, a
+  short flash of flat land: the diff (maplibre-gl-dev.mjs:3912-3915), then the tile's reload
+  (:3930-3934, :6422, :4017-4020). A new square shows CARTO's streets on the pack's ground for
+  the same window before it lands.
