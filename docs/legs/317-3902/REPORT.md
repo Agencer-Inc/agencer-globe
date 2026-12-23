@@ -79,6 +79,27 @@ daemon, same proxy refusing `*.cartocdn.com` only, same camera.
 - CARTO's `water` and border layers are in range at 6 and 8 with CARTO blocked, but they have no
   tile, so they draw nothing.
 
+## sha256
+
+`shasum -a 256` of each picture, taken at review on 6d4df5f. The pairs the tables call byte for
+byte the same match here too.
+
+| picture | sha256 |
+|---|---|
+| on-z2.png | f7956793a6b94d498db005b5dc1c7a973f8ee4bbcbe2f7b8d1f96171a03a227e |
+| on-z6.png | dadf5d2e86ea0ef55c91146af5b79b16df25ba4b37e20f1e9b1ee7411bf8fd4f |
+| on-z8.png | b07a4873ea8573bf218281d2663a56b48c00cb394f3bc75815d1e9ef381e3c68 |
+| off-z2.png | 089eeeb8421a8a1a87fe656235fd3ff81e0e8001e50a531aca3af5be0dd42a9b |
+| off-z6.png | 16948c0558d9557dabc88797437a04b09607822c66e82b052ab3aa07f201f768 |
+| off-z8.png | a58d58fad491d0746a84a39e18aab3e62e2069233fa8f4b000db107c484fa075 |
+| blocked-z2.png | 7daaebd1c1a3b9de99b5739f9921a32a8596ff9cc6303b1e57a1fb1d3b699d03 |
+| blocked-z6.png | 16948c0558d9557dabc88797437a04b09607822c66e82b052ab3aa07f201f768 |
+| blocked-z8.png | a58d58fad491d0746a84a39e18aab3e62e2069233fa8f4b000db107c484fa075 |
+| blocked-z2-mended.png | bae41d3dbdd86c5788f313776499c80c1b9f83dddafd4e03e6e453213793ab98 |
+| blocked-z6-mended.png | 94c6a4a4f3cb218e04f28636fd04fb4424ab22a8aead49640189314ef3567090 |
+| blocked-z8-mended.png | 292d47cf9ce3d1d735aa89ea010792b725084cf7405896c7c78a0992fbf18647 |
+| on-z6-mended.png | dadf5d2e86ea0ef55c91146af5b79b16df25ba4b37e20f1e9b1ee7411bf8fd4f |
+
 ## Not this leg
 
 - The edge strip at network-on zoom 6: CARTO's land colour where MapLibre drew no CARTO tile on
