@@ -131,6 +131,15 @@ const model = vi.hoisted(() => {
       this.layers = [...json.layers];
       // A sprite is fetched with the style, whatever the zoom (maplibre-gl-dev.mjs:14572).
       if (typeof json.sprite === 'string') this.ask(`${json.sprite}.json`, 'SpriteJSON');
+      // A tiled source with its tiles inline fires `sourcedata` (metadata, then content)
+      // with no tile a frame after load, at any zoom (maplibre-gl-dev.mjs:2400-2403, :2836-2851).
+      for (const [sourceId, src] of Object.entries(this.sources)) {
+        if (!Array.isArray(src.tiles)) continue;
+        queueMicrotask(() => {
+          this.fire('sourcedata', { dataType: 'source', sourceId, sourceDataType: 'metadata' });
+          this.fire('sourcedata', { dataType: 'source', sourceId, sourceDataType: 'content' });
+        });
+      }
       this.askInView();
       this.queueCheck();
     }
@@ -149,7 +158,11 @@ const model = vi.hoisted(() => {
         if (typeof src.url === 'string') this.ask(src.url, 'Source');
         if (Array.isArray(src.tiles)) {
           const z = String(Math.min(Math.floor(this.zoom), src.maxzoom ?? 22));
-          this.ask(src.tiles[0].replace('{z}', z).replace('{x}', '0').replace('{y}', '0'), 'Tile');
+          const sourceId = layer.source;
+          // A landed tile fires `sourcedata` naming its source and the tile; a failed one
+          // fires `error`, never `data` (maplibre-gl-dev.mjs:6098-6101, :14917-14921, :6018-6020).
+          this.ask(src.tiles[0].replace('{z}', z).replace('{x}', '0').replace('{y}', '0'), 'Tile',
+            () => this.fire('sourcedata', { dataType: 'source', sourceId, tile: {}, coord: {} }));
         }
         if (remote && layer.type === 'symbol' && layer.layout?.['text-field'] !== undefined && this.style.glyphs) {
           const stack = (layer.layout['text-font'] ?? DEFAULT_STACK.split(',')).join(',');
@@ -278,6 +291,11 @@ const model = vi.hoisted(() => {
       return this;
     }
     getLayoutProperty(id: string, k: string) { return this.getLayer(id)?.layout?.[k]; }
+    setLayerZoomRange(id: string, minzoom: number, maxzoom: number) {
+      const l = this.getLayer(id);
+      if (l) { l.minzoom = minzoom; l.maxzoom = maxzoom; this.askInView(); this.queueCheck(); }
+      return this;
+    }
     setPaintProperty(id: string, k: string, v: unknown) { const l = this.getLayer(id); if (l) l.paint = { ...l.paint, [k]: v }; return this; }
     getPaintProperty(id: string, k: string) { return this.getLayer(id)?.paint?.[k]; }
     setFilter(id: string, f: unknown) { const l = this.getLayer(id); if (l) l.filter = f; return this; }
@@ -523,6 +541,28 @@ describe('the model map proves itself first (Law 31)', () => {
     await settle();
     expect(map.asks).toEqual(['https://t.example/6/0/0.mvt']);
   });
+
+  it('every tiled source fires sourcedata with no tile at load; a landed tile fires one with it, a refused one none', async () => {
+    network.up = true;
+    const map = new model.ModelMap({
+      style: inline({
+        sources: {
+          landed: { type: 'vector', tiles: ['https://tiles-a.basemaps.cartocdn.com/{z}/{x}/{y}.mvt'] },
+          refused: { type: 'vector', tiles: ['https://t.example/{z}/{x}/{y}.mvt'] },
+        },
+        layers: [{ id: 'l', type: 'line', source: 'landed' }, { id: 'r', type: 'line', source: 'refused' }],
+      }),
+      zoom: 6,
+    });
+    const tiles: string[] = [];
+    const bare: string[] = [];
+    map.on('sourcedata', (e: Spec) => { (e.tile ? tiles : bare).push(e.sourceId); });
+    await settle();
+    expect(map.asks).toHaveLength(2);
+    expect(network.refused).toEqual(['https://t.example/6/0/0.mvt']);
+    expect(bare).toEqual(['landed', 'landed', 'refused', 'refused']);
+    expect(tiles).toEqual(['landed']);
+  });
 });
 
 describe('with the network refused, the globe still says ready and answers', () => {
@@ -613,8 +653,18 @@ describe('one land and sea at every zoom', () => {
   const painted = (page: Mounted, z: number) =>
     GROUND.filter((id) => { const l = page.map.getLayer(id); return l !== undefined && model.shown(l, z); });
 
+  /** Looks closer, so CARTO's tile is asked for: landed with the network up, refused without. */
+  const lookCloser = async (page: Mounted) => {
+    await page.send({ verb: 'fly_to', lat: 43.508, lng: 16.44, zoom: 8 });
+    vi.advanceTimersByTime(2000);
+    await settle();
+  };
+
   it('with CARTO in the style: the built-in land and sea below zoom 6, only CARTO\'s from 6', async () => {
+    network.up = true;
     const page = await mount('?control=1');
+    await lookCloser(page);
+    expect(page.map.asks.some((u) => u.includes('basemaps.cartocdn.com/vectortiles/'))).toBe(true);
     const carto = ['background', 'water'];
     expect(ZOOMS.map((z) => [z, painted(page, z)])).toEqual([
       [1.8, PACK],
@@ -622,6 +672,20 @@ describe('one land and sea at every zoom', () => {
       [6, carto],
       [8, carto],
       [14, carto],
+    ]);
+  });
+
+  it('with CARTO in the style and out of reach: the built-in land and sea at every zoom, CARTO\'s land never', async () => {
+    const page = await mount('?control=1');
+    await lookCloser(page);
+    expect(network.refused.some((u) => u.includes('basemaps.cartocdn.com/vectortiles/'))).toBe(true);
+    // CARTO's water is in range from 6 but has no tile to draw.
+    expect(ZOOMS.map((z) => [z, painted(page, z)])).toEqual([
+      [1.8, PACK],
+      [5.99, PACK],
+      [6, [...PACK, 'water']],
+      [8, [...PACK, 'water']],
+      [14, [...PACK, 'water']],
     ]);
   });
 
