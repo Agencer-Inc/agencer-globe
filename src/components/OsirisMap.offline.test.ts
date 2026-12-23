@@ -154,7 +154,11 @@ const model = vi.hoisted(() => {
         const src = this.sources[layer.source];
         if (!src) continue;
         const remote = typeof src.data === 'string' || typeof src.url === 'string' || Array.isArray(src.tiles);
-        if (typeof src.data === 'string') this.ask(new URL(src.data, window.location.href).href, 'Source');
+        const fromSource = layer.source;
+        // A GeoJSON source is tiled like any other, so its file landing lands a tile and
+        // fires `sourcedata` naming it (maplibre-gl-dev.mjs:3999, :6087-6101, :14915-14921).
+        if (typeof src.data === 'string') this.ask(new URL(src.data, window.location.href).href, 'Source',
+          () => this.fire('sourcedata', { dataType: 'source', sourceId: fromSource, tile: {}, coord: {} }));
         if (typeof src.url === 'string') this.ask(src.url, 'Source');
         if (Array.isArray(src.tiles)) {
           const z = String(Math.min(Math.floor(this.zoom), src.maxzoom ?? 22));
@@ -562,6 +566,25 @@ describe('the model map proves itself first (Law 31)', () => {
     expect(network.refused).toEqual(['https://t.example/6/0/0.mvt']);
     expect(bare).toEqual(['landed', 'landed', 'refused', 'refused']);
     expect(tiles).toEqual(['landed']);
+  });
+
+  it('a GeoJSON source whose file lands fires sourcedata with a tile, naming itself; a refused one none', async () => {
+    const map = new model.ModelMap({
+      style: inline({
+        sources: {
+          a: { type: 'geojson', data: '/basemap/land.json' },
+          gone: { type: 'geojson', data: 'https://t.example/gone.json' },
+        },
+        layers: [{ id: 'a', type: 'fill', source: 'a' }, { id: 'g', type: 'fill', source: 'gone' }],
+      }),
+      zoom: 6,
+    });
+    const tiles: string[] = [];
+    map.on('sourcedata', (e: Spec) => { if (e.tile) tiles.push(e.sourceId); });
+    await settle();
+    expect(network.served).toEqual(['/basemap/land.json']);
+    expect(network.refused).toEqual(['https://t.example/gone.json']);
+    expect(tiles).toEqual(['a']);
   });
 });
 
