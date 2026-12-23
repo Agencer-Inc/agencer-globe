@@ -166,7 +166,7 @@ const model = vi.hoisted(() => {
           // A landed tile fires `sourcedata` naming its source and the tile; a failed one
           // fires `error`, never `data` (maplibre-gl-dev.mjs:6098-6101, :14917-14921, :6018-6020).
           // A parsed tile carries a feature index; a vector 404 loads as an empty tile with
-          // none (worker :113-117, :250; maplibre-gl-dev.mjs:2950-2952, :5180-5186).
+          // none (worker :113-117, :250; maplibre-gl-dev.mjs:2950-2952, :5186-5192).
           const landed = (data: boolean) => this.fire('sourcedata', { dataType: 'source', sourceId, tile: { latestFeatureIndex: data ? {} : null }, coord: {} });
           this.ask(src.tiles[0].replace('{z}', z).replace('{x}', '0').replace('{y}', '0'), 'Tile',
             () => landed(true), (e: unknown) => { if (src.type === 'vector' && (e as { status?: number } | null)?.status === 404) landed(false); });
