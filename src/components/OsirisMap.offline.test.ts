@@ -374,9 +374,18 @@ const model = vi.hoisted(() => {
     remove() { this.listeners.clear(); }
   }
 
-  /** What the page asked of each popup it opened. */
+  /** What the page asked of each popup it opened, and the element it stands in. */
   const popups: S[] = [];
-  class Popup { constructor(opts: S) { popups.push(opts); return chain() as Popup; } }
+  class Popup {
+    private el = document.createElement('div');
+    constructor(opts: S) { popups.push({ ...opts, el: this.el }); }
+    setLngLat() { return this; }
+    setHTML(html: string) { this.el.innerHTML = `<div class="maplibregl-popup-content">${html}</div>`; return this; }
+    addTo(map: ModelMap) { map.getContainer().append(this.el); return this; }
+    getElement() { return this.el; }
+    on() { return this; }
+    remove() { this.el.remove(); return this; }
+  }
   class Marker { constructor() { return chain() as Marker; } }
   class GeoJSONSource {}
   return { ModelMap, Popup, popups, Marker, GeoJSONSource, ON_MAC, shown, squareAt };
@@ -1109,6 +1118,35 @@ describe('the data layers in a look (lib/data-ink.ts)', () => {
     expect(inks.at(-5)).toBe('#007A99');
     await page.send({ verb: 'set_look', look: 'blue' });
     expect(inks.at(-5)).toBe('#00e5ff');
+  });
+});
+
+describe('an open popup in a look', () => {
+  it('is light glass with dark words on a light look, a late answer too, and as it was written on a dark one', async () => {
+    const page = await mount('?control=1&tiles=local&look=white');
+    const late: Record<string, (answer: unknown) => void> = {};
+    vi.stubGlobal('fetch', (input: unknown) => {
+      const path = /\/api\/(aircraft|flight-route)\?/.exec(String(input))?.[1];
+      return path ? new Promise((answer) => { late[path] = answer; }) : refusingFetch(input);
+    });
+    page.map.fire('click:fl-commercial', { features: [{ properties: { callsign: 'DLH400', icao24: '3c6444' }, geometry: { type: 'Point', coordinates: [8, 50] } }] });
+    const popup: HTMLElement = model.popups.at(-1)!.el;
+    const styles = () => [...popup.querySelectorAll('[style]')].map((e) => e.getAttribute('style')).join(' ');
+    expect(popup.textContent).toContain('RESOLVING ROUTE');
+    expect(styles()).toContain('background:rgba(251,251,249,0.95)');
+    // Two answers of the page's own server come after the popup stands, one after the other.
+    for (const [path, words] of [['aircraft', 'AIRFRAME NOT IN REGISTRY'], ['flight-route', 'ROUTE UNAVAILABLE']]) {
+      late[path]({ ok: false, status: 404 });
+      await settle();
+      expect(popup.textContent).toContain(words);
+      expect(styles(), words).not.toMatch(/12,14,26|#(E8E6E0|5C5A54|B0BEC5|78909C)/);
+    }
+
+    await page.send({ verb: 'set_look', look: 'dark' });
+    expect(styles()).toContain('background:rgba(12,14,26,0.95)');
+    expect(styles()).toContain('color:#5C5A54');
+    await page.send({ verb: 'set_look', look: 'wpaper' });
+    expect(styles()).toContain('background:rgba(243,240,231,0.95)');
   });
 });
 

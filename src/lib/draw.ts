@@ -78,7 +78,9 @@ export function minPoints(mode: DrawMode): number {
  */
 export function buildGeometry(mode: DrawMode, points: number[][]): number[][] {
   if (mode === 'rectangle' && points.length >= 2) {
-    return rectToRing(points[0] as LngLat, points[points.length - 1] as LngLat);
+    // A hand clicks two opposite corners; the door may send all four, in any order.
+    const [lngs, lats] = [0, 1].map((i) => points.map((p) => p[i]));
+    return rectToRing([Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]);
   }
   if (mode === 'circle' && points.length >= 2) {
     const centre = points[0] as LngLat;

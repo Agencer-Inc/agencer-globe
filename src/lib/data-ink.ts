@@ -1,5 +1,5 @@
 import type { Map as MapLibreMap } from 'maplibre-gl';
-import type { WornLook } from './look';
+import { channels, contrast, mix, toHex, type WornLook } from './look';
 
 type Paint = Record<string, unknown>;
 type DataMap = Pick<MapLibreMap, 'addLayer' | 'setPaintProperty' | 'getLayer'>;
@@ -42,6 +42,48 @@ function dressed(id: string, key: string, value: unknown, worn: WornLook | undef
   if (!worn.data) return value;
   if (key === 'text-halo-color' || (key.endsWith('stroke-color') && isDarkRing(value))) return worn.land;
   return darker(value, worn);
+}
+
+/** The dark glass every popup is written on, in its own style strings (OsirisMap.tsx). */
+const DARK_GLASS = '12,14,26';
+/** How far a popup's words stand out from the light glass: enough to be read on a box of their own tint too. */
+const WORD_CONTRAST = 6;
+
+/** The same hue with its lightness turned over: pale becomes dark, dark becomes pale. */
+const turned = (rgb: number[]) => rgb.map((v) => v + 255 - Math.max(...rgb) - Math.min(...rgb));
+
+/** A popup's own style string, written for dark glass, as it reads on glass of a light look's land. */
+function onLightGlass(style: string, worn: WornLook): string {
+  const ink = (hex: string) => {
+    const full = hex.length === 4 ? hex.replace(/[0-9a-f]/gi, '$&$&') : hex;
+    const pale = toHex(turned(channels(full)));
+    let shown = pale;
+    for (let dark = 0.05; contrast(shown, worn.land) < WORD_CONTRAST; dark += 0.05) shown = mix(pale, '#000000', dark);
+    return shown;
+  };
+  return style
+    // Two digits more are how much of the colour is seen: they stay.
+    .replace(/#(?:[0-9a-f]{6}|[0-9a-f]{3})(?=(?:[0-9a-f]{2})?\b)/gi, ink)
+    .replace(/rgba\((\d+),(\d+),(\d+)/g, (_, ...rgb: string[]) => {
+      const written = rgb.slice(0, 3);
+      return `rgba(${written.join() === DARK_GLASS ? channels(worn.land) : turned(written.map(Number))}`;
+    })
+    // Words at part strength read on dark glass only.
+    .replace(/opacity:0\.6;/g, '');
+}
+
+/**
+ * Lays the look on an open popup: light glass with dark words on a light look, as
+ * it was written on any other. What was written is kept on each element, so it can
+ * be called again when the popup fills up or the look changes. The generic popup
+ * (layer-popup.ts) has no style strings; globals.css dresses that one.
+ */
+export function dressPopup(popup: Element | undefined, worn: WornLook | undefined): void {
+  if (!popup || !worn) return;
+  for (const el of popup.querySelectorAll<HTMLElement>('.maplibregl-popup-content [style]')) {
+    const written = (el.dataset.written ??= el.getAttribute('style')!);
+    el.setAttribute('style', worn.data ? onLightGlass(written, worn) : written);
+  }
 }
 
 /**

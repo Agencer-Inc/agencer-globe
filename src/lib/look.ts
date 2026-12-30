@@ -164,12 +164,24 @@ export function menusOff(search: string): boolean {
   return new URLSearchParams(search).get('menus') === 'none';
 }
 
-const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+/** `#rrggbb` as its three channels, 0 to 255, and back. */
+export const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+export const toHex = (rgb: number[]) => '#' + rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
 
 /** `a` with `share` (0..1) of `b` mixed in, both `#rrggbb`. */
 export function mix(a: string, b: string, share: number): string {
   const to = channels(b);
-  return '#' + channels(a).map((v, i) => Math.round(v + (to[i] - v) * share).toString(16).padStart(2, '0')).join('');
+  return toHex(channels(a).map((v, i) => v + (to[i] - v) * share));
+}
+
+const brightness = (hex: string) => {
+  const [r, g, b] = channels(hex).map((v) => v / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+/** How far two colours stand apart, as WCAG reckons it: 1 to 21. */
+export function contrast(a: string, b: string): number {
+  const [dim, bright] = [brightness(a), brightness(b)].sort((x, y) => x - y);
+  return (bright + 0.05) / (dim + 0.05);
 }
 
 /**

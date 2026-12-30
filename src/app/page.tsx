@@ -410,6 +410,8 @@ export default function Dashboard() {
        off, or the only way back to a clean page is editing the address bar. */
     const chrome = p.get('chrome');
     if (chrome !== null && !menusOff(window.location.search)) setChromeVisible(chrome !== '' && chrome !== '0' && chrome !== 'false');
+    // The night's shade is the one layer that is on by itself: a page without menus shows it once it is asked for.
+    if (menusOff(window.location.search)) setActiveLayers(prev => ({ ...prev, day_night: false }));
     const layers = p.get('layers');
     if (layers) {
       const active = layers.split(',');

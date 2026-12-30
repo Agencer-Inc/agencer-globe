@@ -57,6 +57,14 @@ describe('buildGeometry', () => {
     expect(a[0]).toEqual(a[a.length - 1]); // closed
   });
 
+  it('builds the same rectangle from all four corners, wherever they start', () => {
+    const corners = [P(20, -5), P(40, -5), P(40, 12), P(20, 12)];
+    const wanted = buildGeometry('rectangle', [P(20, -5), P(40, 12)]);
+    for (let first = 0; first < 4; first++) {
+      expect(buildGeometry('rectangle', [...corners.slice(first), ...corners.slice(0, first)]), `from corner ${first}`).toEqual(wanted);
+    }
+  });
+
   it('builds a circle whose radius is the centre-to-rim distance', () => {
     const centre: LngLat = [10, 45];
     const rim: LngLat = [10, 46];

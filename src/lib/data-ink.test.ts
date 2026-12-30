@@ -2,10 +2,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { latest, normalizePropertyExpression } from '@maplibre/maplibre-gl-style-spec';
-import { dataInk, dressData } from './data-ink';
+import { dataInk, dressData, dressPopup } from './data-ink';
 import { genericLayers } from './layers-catalog';
 import { circlePaint, labelPaint } from './layer-paint';
-import { LOOKS, wearing, type LookName } from './look';
+import { LOOKS, mix, wearing, type LookName } from './look';
 import { MAP_DEFAULTS } from './map-palette';
 
 const worn = (name: LookName) => wearing(name).worn!;
@@ -138,5 +138,68 @@ describe('on a light look every data colour can be seen', () => {
   it('a dark look keeps every one as it is', () => {
     for (const name of ['blue', 'dark', 'dmono', 'dpaper'] as const) expect(dataInk('#00E5FF', worn(name))).toBe('#00E5FF');
     expect(dataInk('#00E5FF', undefined)).toBe('#00E5FF');
+  });
+});
+
+// ── THE POPUPS ──
+
+/** A popup of plain elements, one for each style string, and their styles now. */
+function popupOf(...written: string[]) {
+  const now = [...written];
+  const els = written.map((_, i) => ({ dataset: {}, getAttribute: () => now[i], setAttribute: (_name: string, value: string) => { now[i] = value; } }));
+  const popup = { querySelectorAll: () => els } as unknown as Element;
+  return { now, wear: (name?: LookName) => dressPopup(popup, name && worn(name)) };
+}
+const GLASS = 'background:rgba(12,14,26,0.95);border:1px solid #FF950040;';
+
+describe('a popup in a look', () => {
+  it('is glass of the land\'s colour on a light look, and as it was written with no look or a dark one', () => {
+    const { now, wear } = popupOf(GLASS, 'opacity:0.6;color:#E8E6E0;', 'background:rgba(255,255,255,0.06);');
+    const written = [...now];
+    wear();
+    expect(now).toEqual(written);
+    wear('white');
+    // The two digits after a colour say how much of it is seen: they stay.
+    expect(now[0]).toMatch(/^background:rgba\(251,251,249,0\.95\);border:1px solid #[0-9a-f]{6}40;$/);
+    expect(now[1]).toMatch(/^color:#[0-9a-f]{6};$/);
+    expect(now[2]).toBe('background:rgba(0,0,0,0.06);');
+    const white = [...now];
+    wear('white');
+    expect(now).toEqual(white);
+    wear('dark');
+    expect(now).toEqual(written);
+  });
+
+  const map = read('components/OsirisMap.tsx');
+  const popups = map.slice(map.indexOf('// ── POPUP HELPER ──'), map.lastIndexOf('popup(coords, `'));
+  // Those written in the popups themselves, and those that come with the row.
+  const words = new Set([...coloursIn(popups), ...DRAWN['the satellites\' feed'], ...DRAWN['the devices of a sweep']]);
+
+  it('the reading finds the popups\' colours (Law 31)', () => {
+    for (const wanted of ['#e8e6e0', '#8a8880', '#ffb300', '#7fe9ff', '#39ff14', '#666']) expect([...words]).toContain(wanted);
+  });
+
+  it.each(LIGHT)('every colour of its words can be read on %s, on a box of its own tint too', (name) => {
+    const { land } = LOOKS[name];
+    const pale = [...words].map((c) => {
+      const { now, wear } = popupOf(`color:${c};`);
+      wear(name);
+      const shown = now[0].slice('color:'.length, -1);
+      return [c, shown, Math.min(contrast(shown, land), contrast(shown, mix(land, shown, 0.15)))] as const;
+    }).filter(([, , reads]) => !(reads >= 4.5));
+    expect(pale).toEqual([]);
+  });
+
+  it.each(LIGHT)('the generic popup and the close cross too, on %s', (name) => {
+    // The rules of globals.css that name this look, one after the other as the browser reads them.
+    const rules = [...read('app/globals.css').matchAll(/^html[^{\n]*\{[^}]*\}/gm)].map(([rule]) => rule).filter((rule) => rule.includes(`[data-look="${name}"]`));
+    const last = (what: RegExp) => rules.flatMap((rule) => [...rule.matchAll(what)]).at(-1)!.slice(1);
+    const glass = '#' + last(/\.gen-popup \{ background: rgba\((\d+), (\d+), (\d+)/g).map((v) => Number(v).toString(16).padStart(2, '0')).join('');
+    expect(contrast(glass, LOOKS[name].land)).toBeLessThan(1.02);
+    for (const ink of ['text-primary', 'text-muted', 'gold-primary']) {
+      const [colour] = last(new RegExp(`--${ink}: (#[0-9A-F]{6})`, 'g'));
+      // The licence line is the muted colour at three quarters (.gen-popup-licence).
+      expect(contrast(ink === 'text-muted' ? mix(glass, colour, 0.75) : colour, glass), ink).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });

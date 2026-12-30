@@ -12,7 +12,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('next/dynamic', () => ({
   default: (load: () => unknown) => {
     const isMap = String(load).includes('OsirisMap');
-    return function OnDemand() { return createElement(isMap ? 'i' : 'button', isMap ? { id: 'map' } : {}); };
+    return function OnDemand({ activeLayers }: { activeLayers?: Record<string, boolean> }) {
+      return createElement(isMap ? 'i' : 'button', isMap ? { id: 'map', 'data-on': Object.keys(activeLayers!).filter((id) => activeLayers![id]).join() } : {});
+    };
   },
 }));
 
@@ -72,6 +74,20 @@ describe('the page without menus', () => {
     expect(main().dataset.chrome).toBe('hidden');
     expect(buttons()).toBe(0);
     expect(main().children).toHaveLength(1);
+  });
+
+  it('has no layer on until one is asked for, the night\'s shade neither', async () => {
+    const on = () => document.getElementById('map')!.dataset.on;
+    await open('?control=1&menus=none');
+    expect(on()).toBe('');
+    expect(await order({ verb: 'set_layers', on: ['day_night'] })).toEqual([expect.objectContaining({ ok: true })]);
+    expect(on()).toBe('day_night');
+    await act(async () => { root!.unmount(); });
+    await open('?menus=none&layers=day_night,flights');
+    expect(on()).toBe('flights,day_night');
+    await act(async () => { root!.unmount(); });
+    await open('?control=1');
+    expect(on()).toBe('day_night');
   });
 
   it('set_chrome is told by name that there is nothing to show', async () => {

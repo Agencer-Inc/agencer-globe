@@ -20,7 +20,7 @@ import { lookFromAddress, menusOff, mix, type Look } from '@/lib/look';
 import { routeTileRequest, tileProxyEnabled } from '@/lib/tile-request';
 import { basemapNetwork, basemapSource, basemapStyle, handOverToCarto, wearBasemap } from '@/lib/basemap';
 import { createGlobeEdge } from '@/lib/globe-edge';
-import { dataInk, dressData } from '@/lib/data-ink';
+import { dataInk, dressData, dressPopup } from '@/lib/data-ink';
 import { genericLayers, popupLayers, popupLayerIds } from '@/lib/layers-catalog';
 import {
   paintIds, paintLayerIds, circlePaint, labelLayout, labelPaint, rowsToFeatureCollection,
@@ -897,9 +897,12 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     reportCamera();
 
     // ── POPUP HELPER ──
+    /** The look, laid on the open popup: once it opens, and again when a late answer is written into it. */
+    const dressOpen = () => dressPopup(popupRef.current?.getElement(), lookNow().worn);
     const popup = (coords: any, html: string) => {
       popupRef.current?.remove();
       popupRef.current = new maplibregl.Popup({ closeButton: !noMenus, maxWidth: '420px', offset: 14 }).setLngLat(coords).setHTML(html).addTo(map);
+      dressOpen();
     };
     const pStyle = `background:rgba(12,14,26,0.95);backdrop-filter:blur(16px);border-radius:10px;padding:16px;font-family:'JetBrains Mono',monospace;`;
     const linkStyle = `display:inline-block;margin-top:8px;padding:5px 12px;font-size:10px;letter-spacing:0.12em;text-decoration:none;border-radius:5px;font-family:'JetBrains Mono',monospace;`;
@@ -971,7 +974,8 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
                 `<div style="color:#E8E6E0;font-size:11px;line-height:1.35;">${htmlEsc(d.model || 'Unidentified type')}</div>` +
                 (bits ? `<div style="color:#78909C;font-size:9px;margin-top:2px;">${bits}</div>` : '');
             })
-            .catch(() => {});
+            .catch(() => {})
+            .finally(dressOpen);
         }
 
         // Resolve origin/destination for the readout only. The line this used
@@ -1015,7 +1019,8 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
           .catch(() => {
             const el = document.getElementById(routeLoadingId);
             if (el) el.innerHTML = `<span style="color:#5C5A54;font-size:9px;">ROUTE UNAVAILABLE</span>`;
-          });
+          })
+          .finally(dressOpen);
       });
       map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer'; });
       map.on('mouseleave', layer, () => { map.getCanvas().style.cursor = ''; });
@@ -2371,6 +2376,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     if (!mapReady || !map || !look?.worn) return;
     wearBasemap(map, window.location.search, look.worn);
     dataInkRef.current?.wear(look.worn);
+    dressPopup(popupRef.current?.getElement(), look.worn);
     if (edgeRef.current) {
       edgeRef.current.wear(look.worn);
     } else {
