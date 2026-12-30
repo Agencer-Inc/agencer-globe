@@ -3,7 +3,7 @@ import { featureFilter, validateStyleMin } from '@maplibre/maplibre-gl-style-spe
 import type { StyleSpecification } from 'maplibre-gl';
 import cartoCopy from '../../public/dark-matter-style.json';
 import { config } from '../middleware';
-import { BASEMAP_FILES, BASEMAP_FLOOR, basemapNetwork, basemapStyle, composeBasemap, handOverToCarto } from './basemap';
+import { BASEMAP_FILES, BASEMAP_FLOOR, basemapNetwork, basemapSource, basemapStyle, composeBasemap, handOverToCarto } from './basemap';
 import { LOOKS, lookFromAddress, mix } from './look';
 import { PACK_FILES } from '../../tools/prepare-basemap.mjs';
 
@@ -369,6 +369,14 @@ describe('the address word', () => {
     expect(basemapNetwork('?control=1&tiles=local')).toBe(false);
     expect(basemapNetwork('?tiles=lcoal')).toBe(false);
     expect(basemapNetwork('?tiles=')).toBe(false);
+  });
+
+  it('names whose map it is: CARTO in its own words, the pack alone, the satellite', () => {
+    expect(basemapSource('?menus=none', false)).toBe('© CARTO, © OpenStreetMap contributors');
+    expect(basemapSource('?tiles=local', false)).toBe('Natural Earth');
+    // LOCAL ONLY leaves the satellite out, so it names no one it does not show.
+    expect(basemapSource('?tiles=local', true)).toBe('Natural Earth');
+    expect(basemapSource('', true)).toBe('Esri World Imagery');
   });
 
   it('is what the page\'s own entry reads', () => {

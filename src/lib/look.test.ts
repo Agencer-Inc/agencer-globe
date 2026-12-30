@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { validateStyleMin } from '@maplibre/maplibre-gl-style-spec';
-import { EARLY_LOOK, LOOKS, lookFromAddress } from './look';
+import { EARLY_LOOK, LOOKS, lookFromAddress, menusOff } from './look';
 
 /**
  * The look is read from the page address. With no look the globe is exactly
@@ -112,13 +112,20 @@ describe('the table of the looks', () => {
   });
 });
 
+describe('menusOff', () => {
+  it('reads menus=none and nothing else', () => {
+    expect(menusOff('?control=1&menus=none&look=blue')).toBe(true);
+    for (const search of ['', '?menus=', '?menus=None', '?menus=off', '?look=none', '?control=1']) expect(menusOff(search), search).toBe(false);
+  });
+});
+
 describe('the ground before the first paint', () => {
   /** Runs the head's script on a page that holds nothing but its address and <html>. */
   const early = (search: string) => {
     const style: Record<string, string> = {};
     const page = { dataset: {} as Record<string, string>, style: { setProperty: (k: string, v: string) => { style[k] = v; } } };
     new Function('location', 'document', EARLY_LOOK)({ search }, { documentElement: page });
-    return { look: page.dataset.look, ground: style['--look-ground'] };
+    return { look: page.dataset.look, ground: style['--look-ground'], menus: page.dataset.menus };
   };
 
   it('is the one lookFromAddress gives, for every look and every ground', () => {
@@ -132,5 +139,11 @@ describe('the ground before the first paint', () => {
     for (const search of ['', '?control=1&layers=flights', '?look=', '?look=hologram', '?look=toString', '?ground=%23f9f5ee']) {
       expect(early(search), search).toEqual({ look: undefined, ground: undefined });
     }
+  });
+
+  it('marks a page without menus, with a look and without one', () => {
+    expect(early('?menus=none')).toEqual({ menus: 'none' });
+    expect(early('?menus=none&look=white')).toMatchObject({ menus: 'none', look: 'white' });
+    for (const search of ['?menus=', '?menus=all&look=white']) expect(early(search).menus, search).toBeUndefined();
   });
 });

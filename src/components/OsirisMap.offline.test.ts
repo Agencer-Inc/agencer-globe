@@ -374,10 +374,12 @@ const model = vi.hoisted(() => {
     remove() { this.listeners.clear(); }
   }
 
-  class Popup { constructor() { return chain() as Popup; } }
+  /** What the page asked of each popup it opened. */
+  const popups: S[] = [];
+  class Popup { constructor(opts: S) { popups.push(opts); return chain() as Popup; } }
   class Marker { constructor() { return chain() as Marker; } }
   class GeoJSONSource {}
-  return { ModelMap, Popup, Marker, GeoJSONSource, ON_MAC, shown, squareAt };
+  return { ModelMap, Popup, popups, Marker, GeoJSONSource, ON_MAC, shown, squareAt };
 });
 
 vi.mock('maplibre-gl', () => ({
@@ -518,6 +520,8 @@ let stopDoor: (() => void) | null = null;
  * (page.tsx:512-523; mapStyle as page.tsx:1436 passes it).
  */
 async function mount(search: string): Promise<Mounted> {
+  // One page at a time: a test that opens a second one leaves none of the first behind.
+  if (root) await act(async () => { root!.unmount(); });
   window.history.replaceState(null, '', `/${search}`);
   const parent = { postMessage: vi.fn() };
   const framed = new Proxy(window, { get: (t, k) => (k === 'parent' ? parent : Reflect.get(t, k, t)) }) as unknown as Window;
@@ -578,6 +582,7 @@ beforeEach(() => {
   network.refused.length = 0;
   network.served.length = 0;
   model.ModelMap.all.length = 0;
+  model.popups.length = 0;
 });
 
 afterEach(async () => {
@@ -1115,5 +1120,34 @@ describe('set_look under a running map', () => {
     await page.send({ verb: 'set_projection', projection: 'mercator' });
     await page.send({ verb: 'set_projection', projection: 'globe' });
     expect(page.map.sky).toMatchObject({ 'sky-color': '#f9f5ee' });
+  });
+});
+
+describe('a page without menus (?menus=none)', () => {
+  const buttons = () => document.body.querySelectorAll('button').length;
+  const sources = () => [...document.body.querySelectorAll('[data-chrome-keep]')].map((e) => e.textContent).filter(Boolean);
+  const openPopup = (page: Mounted) => page.map.fire('click:conflict-icons', { features: [{ properties: { name: 'X' }, geometry: { type: 'Point', coordinates: [1, 2] } }], lngLat: { lng: 1, lat: 2 } });
+
+  it('has no button and no close cross, and names the map\'s owner in one line', async () => {
+    const page = await mount('?control=1&tiles=local&look=white&menus=none');
+    expect(page.ready()).toHaveLength(1);
+    expect(buttons()).toBe(0);
+    expect(sources()).toEqual(['Natural Earth']);
+    openPopup(page);
+    expect(model.popups.map((p) => p.closeButton)).toEqual([false]);
+  });
+
+  it('shows no sign that nobody asked for', async () => {
+    const page = await mount('?control=1&tiles=local&menus=none');
+    expect(page.map.getLayoutProperty('conflict-icons', 'visibility')).toBe('none');
+  });
+
+  it('with its menus is the page as it was: the zoom buttons, the cross, the signs, no line', async () => {
+    const page = await mount('?control=1&tiles=local');
+    expect(buttons()).toBeGreaterThan(0);
+    expect(sources()).toEqual([]);
+    openPopup(page);
+    expect(model.popups.map((p) => p.closeButton)).toEqual([true]);
+    expect(page.map.getLayoutProperty('conflict-icons', 'visibility')).toBe('visible');
   });
 });

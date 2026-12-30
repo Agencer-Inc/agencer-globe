@@ -133,6 +133,15 @@ export function lookFromAddress(search: string): Look {
   return defaultLook();
 }
 
+/**
+ * True when the page's address says `?menus=none`: only the globe, with no
+ * panel, button, bar or legend and no way to call one up. Any other value, and
+ * none, is the page with its menus.
+ */
+export function menusOff(search: string): boolean {
+  return new URLSearchParams(search).get('menus') === 'none';
+}
+
 const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
 /** `a` with `share` (0..1) of `b` mixed in, both `#rrggbb`. */
@@ -144,12 +153,14 @@ export function mix(a: string, b: string, share: number): string {
 /**
  * Run in the page's head, before the first paint: the page is served one and the
  * same for every address, so without it a white look opens with a black flash
- * until React has read the address. It does nothing when the address names no
- * look of the table.
+ * until React has read the address, and a page without menus shows its one
+ * button. It does nothing when the address names no look of the table and does
+ * not take the menus away.
  */
 export const EARLY_LOOK = `(() => {
   const grounds = ${JSON.stringify(Object.fromEntries(Object.entries(LOOKS).map(([name, row]) => [name, row.ground])))};
   const q = new URLSearchParams(location.search), look = q.get('look'), ground = q.get('ground'), page = document.documentElement;
+  if (q.get('menus') === 'none') page.dataset.menus = 'none';
   if (!Object.hasOwn(grounds, look)) return;
   page.dataset.look = look;
   page.style.setProperty('--look-ground', /^#[0-9a-f]{6}$/i.test(ground) ? ground : grounds[look]);

@@ -179,6 +179,7 @@ export type RefusalReason =
   | 'invalid_projection'
   | 'invalid_basemap'
   | 'invalid_look'
+  | 'menus_off'
   | 'unknown_camera'
   | 'camera_catalogue_not_ready'
   | 'invalid_geometry'
@@ -309,6 +310,9 @@ export interface DoorContext {
   /** The ids of the pins the globe holds now, so a new pin past MAX_PINS is refused
    *  by name and a drop on a held id moves that pin rather than counting as new. */
   pinIds: ReadonlySet<string>;
+  /** The page has no menus (`?menus=none`), so there is nothing for set_chrome to
+   *  show. Absent reads as the page with its menus. */
+  menusOff?: boolean;
 }
 
 export type Decision =
@@ -783,6 +787,14 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
         return {
           outcome: 'refuse',
           ack: refusal(id, name, 'malformed', `set_chrome takes visible: true or false, got ${typeof visible}`),
+          deliverAck: true,
+        };
+      }
+      // Said by name, so the caller does not tell anyone the panels are there.
+      if (visible && ctx.menusOff) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'menus_off', 'this page has no menus (menus=none in its address), so there is nothing to show'),
           deliverAck: true,
         };
       }

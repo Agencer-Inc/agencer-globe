@@ -25,7 +25,7 @@ import type { LiveDetection } from '@/lib/malware-intel';
 import ScaleBar from '@/components/ScaleBar';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import { applySettings, loadSavedSettings } from '@/lib/style-tokens';
-import { lookFromAddress, wearing, type Look } from '@/lib/look';
+import { lookFromAddress, menusOff, wearing, type Look } from '@/lib/look';
 import SharePanel from '@/components/SharePanel';
 import ViewPresets from '@/components/ViewPresets';
 import KeyboardShortcuts from '@/components/KeyboardShortcuts';
@@ -300,6 +300,8 @@ export default function Dashboard() {
   const [osirisTheme, setOsirisTheme] = useState<'core'|'ghost'>('core');
   // The server cannot see the address, so the first render is the default look on both sides.
   const [look, setLook] = useState<Look>(() => lookFromAddress(''));
+  // `?menus=none`, read with the look. Unlike the chrome switch it is no state of the page: nothing brings the menus back.
+  const [noMenus, setNoMenus] = useState(false);
 
   // What EARLY_LOOK wrote before React woke, kept in step with the look worn now.
   useEffect(() => {
@@ -400,13 +402,14 @@ export default function Dashboard() {
     // Restore active layers from URL if present
     const p = new URLSearchParams(window.location.search);
     setLook(lookFromAddress(window.location.search));
+    setNoMenus(menusOff(window.location.search));
     /* The chrome is the one piece of view state a reload must not silently
        reverse: a person who opened the panels and hit F5 asked for them. Read
        as a TRUTHY value rather than presence, for the reason the control flag's
        own comment records (control-door.ts:172-200) — `?chrome=0` has to mean
        off, or the only way back to a clean page is editing the address bar. */
     const chrome = p.get('chrome');
-    if (chrome !== null) setChromeVisible(chrome !== '' && chrome !== '0' && chrome !== 'false');
+    if (chrome !== null && !menusOff(window.location.search)) setChromeVisible(chrome !== '' && chrome !== '0' && chrome !== 'false');
     const layers = p.get('layers');
     if (layers) {
       const active = layers.split(',');
@@ -504,6 +507,7 @@ export default function Dashboard() {
             : null,
           // The pins held now, read off the same store the drop writes.
           pinIds: new Set<string>(dataRef.current?.droppedPins instanceof Map ? dataRef.current.droppedPins.keys() : []),
+          menusOff: menusOff(window.location.search),
         };
       },
       apply: (command: ControlCommand) => {
@@ -647,6 +651,7 @@ export default function Dashboard() {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (['INPUT', 'TEXTAREA'].includes((e.target as Element)?.tagName)) return;
+      const menus = !menusOff(window.location.search);
       if (e.key === 'f' && !e.ctrlKey) {
         if (document.fullscreenElement) document.exitFullscreen();
         else document.documentElement.requestFullscreen();
@@ -657,17 +662,17 @@ export default function Dashboard() {
          is worse than one that does the obvious thing. The rail's own boolean
          is gone with it: it could only ever be true once the chrome was up, and
          a state with one reachable value is the showScmPanel mistake again. */
-      if (e.key === 'l') setChromeVisible(p => !p);
-      if (e.key === 'm') setShowMarkets(p => !p);
-      if (e.key === 'c') setShowScmPanel(p => !p);
-      if (e.key === 'i') setShowIntel(p => !p);
-      if (e.key === 's') { setShowDesktopSearch(p => !p); setShowIntel(false); setShowMarkets(false); setShowAlerts(false); setShowSpaceCam(false); }
+      if (menus && e.key === 'l') setChromeVisible(p => !p);
+      if (menus && e.key === 'm') setShowMarkets(p => !p);
+      if (menus && e.key === 'c') setShowScmPanel(p => !p);
+      if (menus && e.key === 'i') setShowIntel(p => !p);
+      if (menus && e.key === 's') { setShowDesktopSearch(p => !p); setShowIntel(false); setShowMarkets(false); setShowAlerts(false); setShowSpaceCam(false); }
       if (e.key === 'r' && !e.ctrlKey && !e.metaKey) setFlyToLocation({ lat: 20, lng: 0, zoom: 2.5, ts: Date.now() });
       if (e.key === 'g') {
         setActiveLayers(prev => ({ ...prev, terrain_elevation: false, terrain_3d: false }));
         setMapProjection(p => p === 'globe' ? 'mercator' : 'globe');
       }
-      if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
+      if (menus && (e.ctrlKey || e.metaKey) && e.key === 'f') {
         e.preventDefault();
         setShowDesktopSearch(true); setShowIntel(false); setShowMarkets(false); setShowAlerts(false); setShowSpaceCam(false);
       }
@@ -1419,7 +1424,7 @@ export default function Dashboard() {
           Marked on the BUTTON and not on a wrapper: the rule in globals.css
           matches direct children of <main>, and a wrapper would be one more
           element to keep in step with this one. */}
-      <button
+      {!noMenus && <button
         // The hologram look leaves the mark off, so on the tube the toggle hides with
         // the panels; the L key or the door's set_chrome brings both back.
         data-chrome-keep={look.toggleKeep}
@@ -1433,7 +1438,7 @@ export default function Dashboard() {
                    hover:bg-[var(--hover-accent)] transition-colors pointer-events-auto"
       >
         {chromeVisible ? <X size={16} /> : <PanelsTopLeft size={16} />}
-      </button>
+      </button>}
 
       {/* ── MAP ── */}
       <ErrorBoundary name="Map">
@@ -1450,8 +1455,8 @@ export default function Dashboard() {
           look={look}
           mapStyle={mapStyle === 'satellite' ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}' : 'dark'} 
           onEntityClick={handleEntityClick} 
-          onMouseCoords={handleMouseCoords} 
-          onRightClick={handleRightClick} 
+          onMouseCoords={noMenus ? undefined : handleMouseCoords} 
+          onRightClick={noMenus ? undefined : handleRightClick} 
           onViewStateChange={setMapView} 
           flyToLocation={flyToLocation}
           fitBounds={fitBounds}
@@ -1482,6 +1487,8 @@ export default function Dashboard() {
         />
       </ErrorBoundary>
 
+      {/* Everything from here down is menus: a page with ?menus=none holds none of it. */}
+      {!noMenus && <>
       {/* ── DIRECTIONS — opens beside the right-hand tool rail ── */}
       <div
         className="absolute top-3 z-[400] w-[min(92vw,372px)] pointer-events-auto"
@@ -2163,6 +2170,7 @@ export default function Dashboard() {
       <div className="desktop-only absolute bottom-[26px] right-5 z-[200] pointer-events-none text-[9px] font-mono text-[var(--text-muted)] opacity-50 tracking-widest" title="Press ? to see all keyboard shortcuts">
         Press <span className="text-[var(--gold-primary)] opacity-80">?</span> for shortcuts · <span className="text-[var(--gold-primary)] opacity-80">F</span> fullscreen · <span className="text-[var(--gold-primary)] opacity-80">R</span> reset view
       </div>
+      </>}
 
 
     </main>

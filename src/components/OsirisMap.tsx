@@ -16,9 +16,9 @@ import LiveNewsPreviews, { type PreviewFeed } from '@/components/LiveNewsPreview
 import { attachTerrain, type TerrainStatus } from '@/lib/map-terrain';
 
 import { applyMapProjection } from '@/lib/map-projection';
-import { lookFromAddress, type Look } from '@/lib/look';
+import { lookFromAddress, menusOff, mix, type Look } from '@/lib/look';
 import { routeTileRequest, tileProxyEnabled } from '@/lib/tile-request';
-import { basemapNetwork, basemapStyle, handOverToCarto, wearBasemap } from '@/lib/basemap';
+import { basemapNetwork, basemapSource, basemapStyle, handOverToCarto, wearBasemap } from '@/lib/basemap';
 import { createGlobeEdge } from '@/lib/globe-edge';
 import { genericLayers, popupLayers, popupLayerIds } from '@/lib/layers-catalog';
 import {
@@ -164,6 +164,8 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     return now?.worn ? { ...now, sky: { ...now.sky } } : lookFromAddress(window.location.search);
   }, []);
   const edgeRef = useRef<ReturnType<typeof createGlobeEdge> | null>(null);
+  /** The page's address takes the menus away, and it does not change while the page stands. */
+  const noMenus = menusOff(window.location.search);
 
   // Do not replay an earlier explicit zoom request after theme/retry remounts.
   const lastTerrainFocus = useRef(terrainFocus);
@@ -893,7 +895,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     // ── POPUP HELPER ──
     const popup = (coords: any, html: string) => {
       popupRef.current?.remove();
-      popupRef.current = new maplibregl.Popup({ closeButton: true, maxWidth: '420px', offset: 14 }).setLngLat(coords).setHTML(html).addTo(map);
+      popupRef.current = new maplibregl.Popup({ closeButton: !noMenus, maxWidth: '420px', offset: 14 }).setLngLat(coords).setHTML(html).addTo(map);
     };
     const pStyle = `background:rgba(12,14,26,0.95);backdrop-filter:blur(16px);border-radius:10px;padding:16px;font-family:'JetBrains Mono',monospace;`;
     const linkStyle = `display:inline-block;margin-top:8px;padding:5px 12px;font-size:10px;letter-spacing:0.12em;text-decoration:none;border-radius:5px;font-family:'JetBrains Mono',monospace;`;
@@ -937,7 +939,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
           <div id="ac-${idSafe(p.icao24||'')}" style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.06);">
             <span style="color:#5C5A54;font-size:9px;letter-spacing:0.1em;">IDENTIFYING AIRFRAME…</span>
           </div>
-          <button onclick="window.osirisWatchFlight && window.osirisWatchFlight({ icao24: '${idSafe(p.icao24||'')}', callsign: '${idSafe(cs)}' })" style="width:100%;margin-top:8px;padding:6px 12px;background:rgba(0,229,255,0.10);border:1px solid rgba(0,229,255,0.35);color:#7FE9FF;font-family:'JetBrains Mono',monospace;font-size:9px;font-weight:bold;letter-spacing:0.1em;border-radius:4px;cursor:pointer;">+ WATCH THIS AIRCRAFT</button>
+          ${noMenus ? '' : `<button onclick="window.osirisWatchFlight && window.osirisWatchFlight({ icao24: '${idSafe(p.icao24||'')}', callsign: '${idSafe(cs)}' })" style="width:100%;margin-top:8px;padding:6px 12px;background:rgba(0,229,255,0.10);border:1px solid rgba(0,229,255,0.35);color:#7FE9FF;font-family:'JetBrains Mono',monospace;font-size:9px;font-weight:bold;letter-spacing:0.1em;border-radius:4px;cursor:pointer;">+ WATCH THIS AIRCRAFT</button>`}
           <div id="${routeLoadingId}" style="margin-top:8px;padding:6px;border-top:1px solid rgba(255,255,255,0.06);text-align:center;">
             <span style="color:#5C5A54;font-size:9px;letter-spacing:0.1em;">RESOLVING ROUTE…</span>
           </div>
@@ -2223,7 +2225,8 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     setVis(['choke-glow','choke-dots','choke-label'], activeLayers.maritime);
     setVis(['ship-dots','ship-label'], activeLayers.maritime);
     setVis(['news-glow','news-dots','news-label'], activeLayers.live_news);
-    setVis(['conflict-icons'], activeLayers.conflict_zones !== false);
+    // No layer id asks for these, so a page that shows only what was asked for shows none.
+    setVis(['conflict-icons'], !noMenus && activeLayers.conflict_zones !== false);
 
     setVis(['balloon-dots','balloon-label'], activeLayers.balloons);
     setVis(['rad-glow','rad-dots','rad-label'], activeLayers.radiation);
@@ -2232,7 +2235,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     setVis(['sdk-intel','sdk-intel-glow','sdk-intel-atmo'], activeLayers.sdk_naval !== false);
     // Sweep layers always visible when data is present (controlled by useEffect)
     setVis(['sweep-connections','sweep-pulse-ring','sweep-device-glow','sweep-device-dots','sweep-device-labels'], true);
-  }, [mapReady, activeLayers, setVis]);
+  }, [mapReady, activeLayers, setVis, noMenus]);
 
   // IP Sweep visualization
   useEffect(() => {
@@ -2608,7 +2611,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       const [lng, lat] = (feature.geometry as GeoJSON.Point).coordinates as [number, number];
 
       popupRef.current?.remove();
-      const popup = new maplibregl.Popup({ closeButton: true, maxWidth: '360px', offset: 14 })
+      const popup = new maplibregl.Popup({ closeButton: !noMenus, maxWidth: '360px', offset: 14 })
         .setLngLat([lng, lat])
         .setHTML(popupHtml(props, row.paint.popup, { source: row.source, licence: row.licence }))
         .addTo(map);
@@ -2630,7 +2633,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       map.off('mouseenter', ids, onEnter);
       map.off('mouseleave', ids, onLeave);
     };
-  }, [mapReady]);
+  }, [mapReady, noMenus]);
 
   /* ── OPEN A PIN BECAUSE SOMETHING ASKED, NOT BECAUSE SOMEBODY CLICKED ──
      Popups were a click handler and nothing else, so "open that pin" was not a
@@ -2659,7 +2662,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
 
     popupRef.current?.remove();
-    const popup = new maplibregl.Popup({ closeButton: true, maxWidth: '360px', offset: 14 })
+    const popup = new maplibregl.Popup({ closeButton: !noMenus, maxWidth: '360px', offset: 14 })
       .setLngLat([lng, lat])
       .setHTML(popupHtml(match as Record<string, unknown>, row.paint.popup, { source: row.source, licence: row.licence }))
       .addTo(map);
@@ -2667,7 +2670,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
 
     onFeatureOpen?.({ layer: row.id, id: openFeature.id, label: popupLabel(match as Record<string, unknown>, row.paint.popup), lat, lng });
     popup.on('close', () => { onFeatureOpen?.(null); });
-  }, [mapReady, openFeature, data, onFeatureOpen]);
+  }, [mapReady, openFeature, data, onFeatureOpen, noMenus]);
 
   // ── DRAWN POLYGONS ──
   useEffect(() => {
@@ -3319,6 +3322,8 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     return () => window.removeEventListener('keydown', onKey);
   }, [selectedSat, clearSat]);
 
+  const { worn } = lookNow();
+
   return (
     <>
       {/* The map surface itself is never chrome, so it carries the keep mark
@@ -3327,14 +3332,24 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
           is therefore governed by that rule — the zoom pad, the previews and
           the satellite card are chrome and go down with the rest. */}
       <div ref={containerRef} data-chrome-keep className="absolute inset-0 w-full h-full" />
-      {mapReady && mapRef.current && (
+      {noMenus && (
+        // The one line the map's owner asks for. The page with its menus shows none, as before.
+        <div
+          data-chrome-keep
+          className="absolute bottom-2 right-3 z-[1] pointer-events-none select-none text-[9px] leading-none"
+          style={{ color: worn ? mix(worn.ink, worn.ground, 0.45) : '#8A8A90' }}
+        >
+          {basemapSource(window.location.search, mapStyle !== 'dark')}
+        </div>
+      )}
+      {!noMenus && mapReady && mapRef.current && (
         <CctvPreviews
           mapRef={mapRef}
           active={!!activeLayers.cctv && !!activeLayers.cctv_previews}
           onOpen={(cam: PreviewCamera) => onEntityClick?.({ type: 'cctv', ...cam })}
         />
       )}
-      {mapReady && (
+      {!noMenus && mapReady && (
         <LiveNewsPreviews
           mapRef={mapRef}
           active={!!activeLayers.live_news}
@@ -3350,8 +3365,8 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
           })}
         />
       )}
-      {selectedSat && <SatelliteCard sat={selectedSat} onClose={clearSat} />}
-      {mapReady && <MapControls mapRef={mapRef} onInteract={onFollowInterrupt} />}
+      {!noMenus && selectedSat && <SatelliteCard sat={selectedSat} onClose={clearSat} />}
+      {!noMenus && mapReady && <MapControls mapRef={mapRef} onInteract={onFollowInterrupt} />}
     </>
   );
 }

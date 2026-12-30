@@ -50,6 +50,17 @@ export function basemapNetwork(search: string): boolean {
   return !new URLSearchParams(search).has('tiles');
 }
 
+/**
+ * Whose map this is, for the one line a page without menus shows. CARTO's words
+ * are its own, from its style; the pack's map is Natural Earth, which asks for
+ * none and is named all the same.
+ */
+export function basemapSource(search: string, satellite: boolean): string {
+  if (!basemapNetwork(search)) return 'Natural Earth';
+  if (satellite) return 'Esri World Imagery';
+  return cartoCopy.sources.carto.attribution;
+}
+
 /** CARTO's land: its one layer that paints with no tile at all. */
 const CARTO_LAND = 'background';
 /** CARTO's vector tiles, as its style names the source. */

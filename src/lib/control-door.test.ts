@@ -985,6 +985,22 @@ describe('set_chrome — the panels are furniture, not data', () => {
   });
 });
 
+describe('set_chrome on a page without menus (?menus=none)', () => {
+  it('says by name that there is nothing to show', () => {
+    const got = planVerb(msg({ verb: 'set_chrome', visible: true }), true, ctx({ menusOff: true }));
+    if (got.outcome !== 'refuse' || got.ack.ok) throw new Error('expected a refusal');
+    expect(got.ack.refused).toBe('menus_off');
+    expect(got.deliverAck).toBe(true);
+  });
+
+  it('still takes visible: false, the app\'s first word, and still knows a word it cannot read', () => {
+    expect(planVerb(msg({ verb: 'set_chrome', visible: false }), true, ctx({ menusOff: true })).outcome).toBe('apply');
+    const got = planVerb(msg({ verb: 'set_chrome', visible: 'toggle' }), true, ctx({ menusOff: true }));
+    if (got.outcome !== 'refuse' || got.ack.ok) throw new Error('expected a refusal');
+    expect(got.ack.refused).toBe('malformed');
+  });
+});
+
 describe('the composing verbs obey the door the rest do', () => {
   const each: ReadonlyArray<Record<string, unknown>> = [
     { verb: 'set_layers', only: ['flights'] },

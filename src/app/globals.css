@@ -515,6 +515,11 @@ main[data-chrome="hidden"] > *:not([data-chrome-keep]) { display: none !importan
    framework script; hiding a script changes nothing. */
 body[data-chrome="hidden"] > *:not(main) { display: none !important; }
 
+/* ── A PAGE WITHOUT MENUS (?menus=none) ──
+   React takes the toggle out once it has read the address; the served page still
+   holds it, so it is hidden from the first paint on (lib/look.ts, EARLY_LOOK). */
+html[data-menus="none"] main > button { display: none !important; }
+
 /* ── THE PAGE'S GROUND IN A LOOK OF THE TABLE ──
    The globe stands on the very colour of the page that frames it, from the first
    paint on (lib/look.ts, EARLY_LOOK), and changes with it at once: a slow fade
