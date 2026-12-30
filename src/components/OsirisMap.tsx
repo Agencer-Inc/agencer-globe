@@ -20,13 +20,14 @@ import { lookFromAddress, menusOff, mix, type Look } from '@/lib/look';
 import { routeTileRequest, tileProxyEnabled } from '@/lib/tile-request';
 import { basemapNetwork, basemapSource, basemapStyle, handOverToCarto, wearBasemap } from '@/lib/basemap';
 import { createGlobeEdge } from '@/lib/globe-edge';
+import { pictureOf } from '@/lib/map-picture';
 import { dataInk, dressData, dressPopup } from '@/lib/data-ink';
 import { genericLayers, popupLayers, popupLayerIds } from '@/lib/layers-catalog';
 import {
   paintIds, paintLayerIds, circlePaint, labelLayout, labelPaint, rowsToFeatureCollection,
 } from '@/lib/layer-paint';
 import { popupHtml, type PopupSpec } from '@/lib/layer-popup';
-import type { DroppedPin } from '@/lib/control-door';
+import type { Answer, DroppedPin } from '@/lib/control-door';
 
 /** The catalogue fields the satellite layer and its popup actually read. */
 interface SatelliteRow {
@@ -63,6 +64,8 @@ interface OsirisMapProps {
 
   /** The look the page wears now. With none of the table's looks in it, the address's own holds. */
   look?: Look;
+  /** The app asks for a picture of the map (the control door's `picture`); each ask is a new object. */
+  pictureAsk?: { answer: Answer } | null;
   mapStyle?: string;
   sweepData?: any;
   scanTargets?: any[];
@@ -151,7 +154,7 @@ function popupLabel(props: Record<string, unknown>, spec: PopupSpec): string {
   return '';
 }
 
-function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, fitBounds = null, projection = 'globe', terrainEnabled = false, terrainRetry = 0, terrainFocus = 0, onTerrainStatusChange, look, mapStyle = 'dark', sweepData, scanTargets = [], demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], drawMode = null, onDrawComplete, onDrawProgress, onDrawCancel, drawCommand = null, onMapCenter, route = null, userLocation = null, followUser = false, onFollowInterrupt, navigating = false, aircraftAirports = {}, openFeature = null, onFeatureOpen, onSettled }: OsirisMapProps) {
+function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, fitBounds = null, projection = 'globe', terrainEnabled = false, terrainRetry = 0, terrainFocus = 0, onTerrainStatusChange, look, pictureAsk = null, mapStyle = 'dark', sweepData, scanTargets = [], demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], drawMode = null, onDrawComplete, onDrawProgress, onDrawCancel, drawCommand = null, onMapCenter, route = null, userLocation = null, followUser = false, onFollowInterrupt, navigating = false, aircraftAirports = {}, openFeature = null, onFeatureOpen, onSettled }: OsirisMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
@@ -2385,6 +2388,15 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     }
     map.setSky({ ...look.sky });
   }, [mapReady, look]);
+
+  // Behind the look's own effect: a look that came first is on the map before its picture is taken.
+  useEffect(() => {
+    if (!mapReady || !mapRef.current || !pictureAsk) return;
+    pictureOf(mapRef.current).then(
+      picture => pictureAsk.answer({ picture }, [picture]),
+      () => pictureAsk.answer({ picture: null }),
+    );
+  }, [mapReady, pictureAsk]);
 
   // Terrain loads only at regional zooms; globe overview stays inexpensive.
   useEffect(() => {

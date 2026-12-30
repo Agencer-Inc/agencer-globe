@@ -18,6 +18,7 @@ import {
   MAX_QUEUE,
   MAX_SHAPE_POINTS,
   PROTOCOL,
+  type Answer,
   type Command,
   type DoorContext,
   announceDoorReady,
@@ -471,6 +472,19 @@ describe('shapeProblems names what is wrong with a geometry, in words', () => {
 
   it('says out loud when a vertex looks like a swapped pair', () => {
     expect(shapeProblems('line', [[0, 0], [22.5, 114.05]]).join(' ')).toMatch(/swapped/);
+  });
+
+  /* San Francisco to Tokyo: one line over the Pacific, its longitudes counted
+     on past the date line. An area keeps the old bound, for its ring is asked
+     what stands inside it. */
+  it('lets a line count on over the date line, and no other shape', () => {
+    const overThePacific = [[-122.42, 37.77], [-179, 48], [-181, 48], [-220.31, 35.69]];
+    expect(shapeProblems('line', overThePacific)).toEqual([]);
+    for (const kind of ['polygon', 'rectangle', 'circle']) {
+      expect(shapeProblems(kind, overThePacific).join(' '), kind).toMatch(/vertex 2 lng -181 is outside -180\.\.180/);
+    }
+    expect(shapeProblems('line', [[0, 0], [541, 0]]).join(' ')).toMatch(/vertex 1 lng 541 is outside -540\.\.540/);
+    expect(shapeProblems('line', [[0, 0], [-181, 91]]).join(' ')).toMatch(/lat 91/);
   });
 
   /* MAX_QUEUE bounds how MANY verbs may wait; nothing bounded how big ONE of
@@ -1097,6 +1111,48 @@ describe('set_basemap — the other half of the view strip', () => {
     }
     const old = planVerb({ v: 99, id: 'r1', verb: 'set_basemap', style: 'dark' }, true, ctx());
     if (old.outcome === 'refuse' && !old.ack.ok) expect(old.ack.refused).toBe('bad_protocol');
+  });
+});
+
+describe('picture: the map as it stands, for the window that holds this page', () => {
+  /** A page with its door open, and what the app's window hears. */
+  const open = () => {
+    const apply = vi.fn(), source = { postMessage: vi.fn() };
+    const stop = installControlDoor(window as unknown as Window, { allowedOrigins: [PARENT], search: '?control=1', readContext: ctx, apply });
+    const say = async (data: Record<string, unknown>, origin = PARENT) => {
+      const event = new MessageEvent('message', { data, origin });
+      Object.defineProperty(event, 'source', { value: source });
+      window.dispatchEvent(event);
+      await flush();
+    };
+    return { apply, source, say, stop };
+  };
+
+  it('is heard at once, and the picture follows by its own word: same window, same origin, same id, handed over', async () => {
+    const { apply, source, say, stop } = open();
+    await say(msg({ verb: 'picture', id: 'p1' }));
+    expect(source.postMessage.mock.calls).toEqual([[{ v: PROTOCOL, ok: true, id: 'p1', verb: 'picture', changed: {} }, PARENT]]);
+    const [command, answer] = apply.mock.calls[0] as [Command, Answer], picture = { width: 2 };
+    expect(command).toEqual({ verb: 'picture' });
+    answer({ picture }, [picture as unknown as Transferable]);
+    expect(source.postMessage).toHaveBeenLastCalledWith({ v: PROTOCOL, id: 'p1', picture }, PARENT, [picture]);
+    stop();
+  });
+
+  it('comes behind a look that was sent before it, and no other verb is handed an answer', async () => {
+    const { apply, say, stop } = open();
+    await say(msg({ verb: 'set_look', look: 'white' }));
+    await say(msg({ verb: 'picture', id: 'p2' }));
+    expect(apply.mock.calls.map((call) => [(call[0] as Command).verb, call.length])).toEqual([['set_look', 1], ['picture', 2]]);
+    stop();
+  });
+
+  it('a stranger gets neither', async () => {
+    const { apply, source, say, stop } = open();
+    await say(msg({ verb: 'picture', id: 'p3' }), 'https://elsewhere.example');
+    expect(apply).not.toHaveBeenCalled();
+    expect(source.postMessage.mock.calls.every(([data]) => (data as { ok?: boolean }).ok !== true)).toBe(true);
+    stop();
   });
 });
 

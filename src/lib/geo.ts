@@ -33,8 +33,11 @@ const toDeg = (rad: number) => (rad * 180) / Math.PI;
  *
  * `what` names the thing being checked ("point 2", "vertex 0") so the same
  * function can speak in each caller's own vocabulary.
+ *
+ * `reach` is how far a longitude may count: 180 for a place, and more only
+ * where the caller draws a line that runs on over the date line (LINE_REACH).
  */
-export function lngLatProblems(point: unknown, what: string): string[] {
+export function lngLatProblems(point: unknown, what: string, reach = 180): string[] {
   if (!Array.isArray(point) || point.length !== 2) {
     return [`${what} must be a pair [lng, lat]`];
   }
@@ -43,8 +46,8 @@ export function lngLatProblems(point: unknown, what: string): string[] {
 
   if (typeof lng !== 'number' || !Number.isFinite(lng)) {
     problems.push(`${what} lng is not a finite number`);
-  } else if (lng < -180 || lng > 180) {
-    problems.push(`${what} lng ${lng} is outside -180..180`);
+  } else if (lng < -reach || lng > reach) {
+    problems.push(`${what} lng ${lng} is outside -${reach}..${reach}`);
   }
 
   if (typeof lat !== 'number' || !Number.isFinite(lat)) {
@@ -60,6 +63,15 @@ export function lngLatProblems(point: unknown, what: string): string[] {
   }
   return problems;
 }
+
+/**
+ * How far the longitudes of a drawn LINE may count. San Francisco to Tokyo runs
+ * over the date line: cut at 180 it is two shapes in two colours, and with both
+ * its ends inside 180 the map draws it the long way round, over Africa. Counted
+ * on (-122 to -220) it is one line where it belongs, on the globe and on the
+ * flat map alike. One turn more than a place: a path once round the earth fits.
+ */
+export const LINE_REACH = 540;
 
 /** Great-circle distance in km. */
 export function haversine(a: LngLat, b: LngLat): number {

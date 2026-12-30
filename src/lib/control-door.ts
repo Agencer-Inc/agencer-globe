@@ -50,7 +50,7 @@
  * @see LayerPanel.tsx for the layer vocabulary this validates against.
  */
 
-import { lngLatProblems } from './geo';
+import { LINE_REACH, lngLatProblems } from './geo';
 import { minPoints, type DrawMode } from './draw';
 import { LOOKS, isGround, isLookName, type LookName } from './look';
 import { bboxProblems, type Bbox } from './earth/places';
@@ -140,7 +140,8 @@ export type ControlVerb =
   | 'set_layer_params'
   | 'report_state'
   | 'select_feature'
-  | 'drop_pin';
+  | 'drop_pin'
+  | 'picture';
 
 /**
  * The most vertices one shape may carry.
@@ -283,7 +284,17 @@ export type Command =
    * annotation, like a drawn shape: it is listed with the shapes, never with
    * the layers, and a pin sent again under the same id moves rather than stacks.
    */
-  | { verb: 'drop_pin'; pinId: string; lat: number; lng: number; label: string | null };
+  | { verb: 'drop_pin'; pinId: string; lat: number; lng: number; label: string | null }
+  /**
+   * One picture of the map as it stands, for the window that holds this page
+   * (lib/map-picture.ts). The ack says that it was heard; the picture itself
+   * comes behind it by `Answer`, once the map has drawn. Verbs before it are on
+   * the map by then, so a look sent first is in it.
+   */
+  | { verb: 'picture' };
+
+/** One more word to the window that asked, under the ask's own id. What `transfer` names is handed over, not copied. */
+export type Answer = (more: Record<string, unknown>, transfer?: Transferable[]) => void;
 
 /** A pin as the map draws it and the state report lists it. */
 export type DroppedPin = { id: string; lat: number; lng: number; label: string | null };
@@ -407,7 +418,7 @@ function refusal(
 const VERBS: readonly string[] = [
   'set_layers', 'fly_to', 'fit_bounds', 'set_projection', 'set_basemap',
   'set_look', 'set_chrome', 'open_camera', 'draw_shape', 'clear_shapes', 'set_layer_params',
-  'report_state', 'select_feature', 'drop_pin',
+  'report_state', 'select_feature', 'drop_pin', 'picture',
 ];
 
 const DRAW_MODES: readonly DrawMode[] = ['polygon', 'rectangle', 'circle', 'line'];
@@ -450,7 +461,9 @@ export function shapeProblems(kind: unknown, coords: unknown): string[] {
     // geo.ts owns the per-point rules; the measuring door asks the same
     // question of its path, and one rule with two copies is one rule that
     // drifts. It names the vertex, so a long ring says which one was wrong.
-    problems.push(...lngLatProblems(coords[i], `vertex ${i}`));
+    // A line alone may count on over the date line: it holds no ground, so no
+    // question is ever asked with its longitudes (queryRing gives none).
+    problems.push(...lngLatProblems(coords[i], `vertex ${i}`, kind === 'line' ? LINE_REACH : undefined));
   }
   return problems;
 }
@@ -887,6 +900,9 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
       };
     }
 
+    case 'picture':
+      return { outcome: 'apply', command: { verb: name }, ack: { v: PROTOCOL, ok: true, id, verb: name, changed: {} } };
+
     case 'report_state': {
       /* PERFORMS A REPORT, DOES NOT ANSWER ONE. The ack says the push was
          ordered; the state itself goes to /api/earth/view, which is where every
@@ -1147,7 +1163,8 @@ export interface DoorOptions {
   allowedOrigins: readonly string[];
   /** Read at call time so the handler never serves a stale snapshot. */
   readContext: () => DoorContext;
-  apply: (command: Command) => void;
+  /** `answer`: with `picture` alone, whose answer the map makes. */
+  apply: (command: Command, answer?: Answer) => void;
   /** Defaults to the window's own search string. */
   search?: string;
 }
@@ -1190,13 +1207,18 @@ export function installControlDoor(win: Window, opts: DoorOptions): () => void {
   if (!isDoorOpen(search)) return () => { /* door shut: nothing was installed */ };
 
   const queue = new ControlQueue();
+  const answers = new WeakMap<Command, Answer>();
   let flushScheduled = false;
   let stopped = false;
 
   const flush = () => {
     flushScheduled = false;
     if (stopped) return;
-    for (const command of queue.drain()) opts.apply(command);
+    for (const command of queue.drain()) {
+      const answer = answers.get(command);
+      if (answer) opts.apply(command, answer);
+      else opts.apply(command);
+    }
   };
 
   const reply = (event: MessageEvent, ack: Ack) => {
@@ -1236,6 +1258,13 @@ export function installControlDoor(win: Window, opts: DoorOptions): () => void {
     }
 
     reply(event, decision.ack);
+    if (decision.command.verb === 'picture') {
+      const { source, origin } = event as { source: { postMessage?: (data: unknown, origin: string, transfer?: Transferable[]) => void } | null; origin: string };
+      // To the same window and origin as the ack. It carries no `verb`, so a reader of acks takes it for none.
+      answers.set(decision.command, (more, transfer) => {
+        try { source?.postMessage?.({ v: PROTOCOL, id: decision.ack.id, ...more }, origin, transfer); } catch { /* parent went away */ }
+      });
+    }
     if (!flushScheduled) {
       flushScheduled = true;
       queueMicrotask(flush);

@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Layers, BarChart3, Newspaper, Search, X, Globe, MapPinned, Route, Radar, Satellite, Moon, ExternalLink, AlertTriangle, Activity, Database, Wifi, Play, Network, Crosshair, Bluetooth, Pentagon, Radio , PenLine, PanelsTopLeft } from 'lucide-react';
 import { type TerrainStatus } from '@/lib/map-terrain';
 import { loadCameraCatalog, mergeCameraCatalog } from '@/lib/camera-catalog';
-import { announceDoorReady, installControlDoor, parseAllowedOrigins, type Command as ControlCommand } from '@/lib/control-door';
+import { announceDoorReady, installControlDoor, parseAllowedOrigins, type Answer, type Command as ControlCommand } from '@/lib/control-door';
 import { type Bbox } from '@/lib/earth/places';
 import { DEFAULT_ACTIVE_LAYERS, genericLayers } from '@/lib/layers-catalog';
 import { buildPaneReport } from '@/lib/pane-state';
@@ -340,6 +340,7 @@ export default function Dashboard() {
      one by making this effect run again, rather than by a second code path that
      builds the body differently and could drift from the one above. */
   const [reportNonce, setReportNonce] = useState(0);
+  const [pictureAsk, setPictureAsk] = useState<{ answer: Answer } | null>(null);
   const [openFeature, setOpenFeature] = useState<{ layer: string; id: string; ts: number } | null>(null);
   const [selectedFeature, setSelectedFeature] = useState<
     { layer: string; id: string; label: string; lat: number; lng: number } | null
@@ -512,8 +513,11 @@ export default function Dashboard() {
           menusOff: menusOff(window.location.search),
         };
       },
-      apply: (command: ControlCommand) => {
+      apply: (command: ControlCommand, answer?: Answer) => {
         switch (command.verb) {
+          case 'picture':
+            if (answer) setPictureAsk({ answer });
+            break;
           case 'set_layers':
             setActiveLayers(prev => {
               const next = { ...prev };
@@ -1455,6 +1459,7 @@ export default function Dashboard() {
           terrainRetry={terrainRetry}
           onTerrainStatusChange={setTerrainStatus}
           look={look}
+          pictureAsk={pictureAsk}
           mapStyle={mapStyle === 'satellite' ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}' : 'dark'} 
           onEntityClick={handleEntityClick} 
           onMouseCoords={noMenus ? undefined : handleMouseCoords} 

@@ -27,7 +27,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { featureFilter } from '@maplibre/maplibre-gl-style-spec';
 import { DEFAULT_ACTIVE_LAYERS } from '@/lib/layers-catalog';
-import { PROTOCOL, announceDoorReady, installControlDoor, type Command } from '@/lib/control-door';
+import { PROTOCOL, announceDoorReady, installControlDoor, type Answer, type Command } from '@/lib/control-door';
 import { wearing } from '@/lib/look';
 
 // Style JSON and MapLibre's options are loosely shaped; the model reads them as MapLibre does, unchecked.
@@ -546,11 +546,11 @@ async function mount(search: string): Promise<Mounted> {
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => { root!.render(createElement(OsirisMap, props as never)); });
-  const pending: Command[] = [];
+  const pending: Command[] = [], answers = new Map<Command, Answer>();
   stopDoor = installControlDoor(window as unknown as Window, {
     allowedOrigins: [PARENT],
     readContext: () => ({ knownLayerIds: Object.keys(props.activeLayers), capabilities: {}, cameraIds: null, pinIds: new Set() }),
-    apply: (command) => { pending.push(command); },
+    apply: (command, answer) => { pending.push(command); if (answer) answers.set(command, answer); },
   });
   const rerender = async (over: Spec) => {
     props = { ...props, ...over };
@@ -568,6 +568,7 @@ async function mount(search: string): Promise<Mounted> {
       if (c.verb === 'fly_to') props = { ...props, flyToLocation: { lat: c.lat, lng: c.lng, zoom: c.zoom, ts: n } };
       if (c.verb === 'set_basemap') props = { ...props, mapStyle: c.style === 'satellite' ? ARCGIS : 'dark' };
       if (c.verb === 'set_look') props = { ...props, look: wearing(c.look, c.ground) };
+      if (c.verb === 'picture') props = { ...props, pictureAsk: { answer: answers.get(c)! } };
       if (c.verb === 'set_projection') props = { ...props, projection: c.projection === 'mercator' ? 'mercator' : 'globe' };
     }
     await rerender({});
@@ -1189,6 +1190,30 @@ describe('set_look under a running map', () => {
     await page.send({ verb: 'set_projection', projection: 'mercator' });
     await page.send({ verb: 'set_projection', projection: 'globe' });
     expect(page.map.sky).toMatchObject({ 'sky-color': '#f9f5ee' });
+  });
+});
+
+describe('a picture of the running map (picture)', () => {
+  it('is of the look that came just before it, and moves nothing and loads nothing', async () => {
+    const page = await mount('?control=1&tiles=local&look=blue&ground=%23080a14');
+    const [asks, moves] = [[...page.map.asks], page.map.camera.length], taken: unknown[] = [];
+    vi.stubGlobal('createImageBitmap', async () => (taken.push(page.map.getPaintProperty('bm-land', 'fill-color')), 'the picture'));
+    await page.send({ verb: 'set_look', look: 'white', ground: '#f9f5ee' });
+    // A parent that asks in the same breath: the ack at once, and the picture once the map has drawn.
+    const source = { postMessage: vi.fn() }, event = new MessageEvent('message', { data: { v: PROTOCOL, id: 'p1', verb: 'picture' }, origin: PARENT });
+    Object.defineProperty(event, 'source', { value: source });
+    window.dispatchEvent(event);
+    await settle();
+    await page.rerender({});
+    expect(taken).toEqual([]);
+    await page.send({ verb: 'report_state' });
+    page.map.fire('render', {});
+    await settle();
+    expect(taken).toEqual(['#FBFBF9']);
+    // The ack names the verb, the picture does not.
+    expect(source.postMessage.mock.calls.map(([data]) => data).filter((data) => !('verb' in data))).toEqual([{ v: PROTOCOL, id: 'p1', picture: 'the picture' }]);
+    expect(page.map.asks).toEqual(asks);
+    expect(page.map.camera).toHaveLength(moves);
   });
 });
 
