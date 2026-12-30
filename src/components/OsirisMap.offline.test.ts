@@ -144,6 +144,9 @@ const model = vi.hoisted(() => {
       this.style = json;
       this.sources = { ...json.sources };
       this.layers = [...json.layers];
+      // The style is in and its layers can be added to, before anything has landed
+      // (maplibre-gl-dev.mjs:14565-14583).
+      this.fire('style.load', {});
       // A sprite is fetched with the style, whatever the zoom (maplibre-gl-dev.mjs:14572).
       if (typeof json.sprite === 'string') this.ask(`${json.sprite}.json`, 'SpriteJSON');
       // A tiled source with its tiles inline fires `sourcedata` (metadata, then content)
@@ -1049,5 +1052,23 @@ describe('the first view snaps to its tilt; ready does not wait for an animation
     const page = await mount('?control=1&look=hologram');
     expect(page.ready()).toHaveLength(1);
     expect(page.map.camera.filter(([, o]) => 'pitch' in o)).toEqual([['jumpTo', { pitch: 0 }]]);
+  });
+});
+
+describe('a look in the page\'s address', () => {
+  it('the map starts in the look\'s own colours, with the globe\'s edge right under the names', async () => {
+    const page = await mount('?control=1&tiles=local&look=white&ground=%23f9f5ee');
+    expect(page.map.errors).toEqual([]);
+    expect(page.map.getPaintProperty('bm-water', 'background-color')).toBe('#D3DEE9');
+    const ids = page.map.layers.map((l: Spec) => l.id);
+    expect(ids).toContain('globe-edge');
+    expect(ids.indexOf('globe-edge')).toBe(ids.indexOf('bm-country-label') - 1);
+    expect(page.ready()).toHaveLength(1);
+  });
+
+  it.each([['without one', ''], ['on the hologram', '&look=hologram']])('%s the map has no edge and its own dark sea', async (_name, look) => {
+    const page = await mount(`?control=1&tiles=local${look}`);
+    expect(page.map.getLayer('globe-edge')).toBeUndefined();
+    expect(page.map.getPaintProperty('bm-water', 'background-color')).toBe('#2C353C');
   });
 });

@@ -301,6 +301,13 @@ export default function Dashboard() {
   // The server cannot see the address, so the first render is the default look on both sides.
   const [look, setLook] = useState<Look>(() => lookFromAddress(''));
 
+  // What EARLY_LOOK wrote before React woke, kept in step with the look worn now.
+  useEffect(() => {
+    if (!look.worn) return;
+    document.documentElement.dataset.look = look.worn.name;
+    document.documentElement.style.setProperty('--look-ground', look.worn.ground);
+  }, [look]);
+
   useEffect(() => {
     document.body.className = osirisTheme === 'core' ? '' : `theme-${osirisTheme}`;
   }, [osirisTheme]);

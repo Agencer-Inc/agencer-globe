@@ -19,6 +19,7 @@ import { applyMapProjection } from '@/lib/map-projection';
 import { lookFromAddress } from '@/lib/look';
 import { routeTileRequest, tileProxyEnabled } from '@/lib/tile-request';
 import { basemapNetwork, basemapStyle, handOverToCarto } from '@/lib/basemap';
+import { createGlobeEdge } from '@/lib/globe-edge';
 import { genericLayers, popupLayers, popupLayerIds } from '@/lib/layers-catalog';
 import {
   paintIds, paintLayerIds, circlePaint, labelLayout, labelPaint, rowsToFeatureCollection,
@@ -337,6 +338,10 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
 
     // CARTO's land shows square by square, where its tiles land; the pack's shows elsewhere.
     handOverToCarto(map);
+
+    // A look of the table brings the globe's edge, under the names, before the first picture.
+    const { worn } = lookFromAddress(window.location.search);
+    if (worn) map.once('style.load', () => map.addLayer(createGlobeEdge(worn), 'bm-country-label'));
 
     map.on('load', () => {
       mapRef.current = map;
