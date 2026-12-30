@@ -25,7 +25,7 @@ import type { LiveDetection } from '@/lib/malware-intel';
 import ScaleBar from '@/components/ScaleBar';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import { applySettings, loadSavedSettings } from '@/lib/style-tokens';
-import { lookFromAddress, type Look } from '@/lib/look';
+import { lookFromAddress, wearing, type Look } from '@/lib/look';
 import SharePanel from '@/components/SharePanel';
 import ViewPresets from '@/components/ViewPresets';
 import KeyboardShortcuts from '@/components/KeyboardShortcuts';
@@ -526,6 +526,9 @@ export default function Dashboard() {
             // The same setter the MAP / SAT buttons call (:1259-1260), so a
             // brain-driven change and a hand-driven one are one path.
             setMapStyle(command.style);
+            break;
+          case 'set_look':
+            setLook(wearing(command.look, command.ground));
             break;
           case 'set_chrome':
             setChromeVisible(command.visible);
@@ -1444,6 +1447,7 @@ export default function Dashboard() {
           terrainFocus={terrainFocus}
           terrainRetry={terrainRetry}
           onTerrainStatusChange={setTerrainStatus}
+          look={look}
           mapStyle={mapStyle === 'satellite' ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}' : 'dark'} 
           onEntityClick={handleEntityClick} 
           onMouseCoords={handleMouseCoords} 

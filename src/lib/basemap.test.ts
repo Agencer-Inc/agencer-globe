@@ -175,8 +175,13 @@ describe('the base map in a look of the table', () => {
     expect(paintOf(worn('?look=white'), 'water_shadow')['fill-color']).toBe('transparent');
   });
 
+  it('turns to another look at once, with no fade; the page without a look keeps the map\'s own', () => {
+    expect(worn('?look=white').transition).toEqual({ duration: 0, delay: 0 });
+    expect(composeBasemap(CARTO, { network: true, origin: ORIGIN })).not.toHaveProperty('transition');
+  });
+
   it('changes colours only: with them set aside, the style is the one the page has without a look', () => {
-    const plain = (style: StyleSpecification) => ({
+    const plain = ({ transition: _fade, ...style }: StyleSpecification) => ({
       ...style,
       layers: (style.layers as Painted[]).map((l) => ({ ...l, paint: Object.fromEntries(Object.entries(l.paint ?? {}).filter(([k]) => !k.endsWith('-color'))) })),
     });

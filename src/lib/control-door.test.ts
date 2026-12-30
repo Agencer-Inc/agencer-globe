@@ -7,6 +7,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ACTIVE_LAYERS } from './layers-catalog';
+import { LOOKS } from './look';
 import {
   ControlQueue,
   DEFAULT_ALLOWED_ORIGINS,
@@ -1080,6 +1081,46 @@ describe('set_basemap — the other half of the view strip', () => {
     }
     const old = planVerb({ v: 99, id: 'r1', verb: 'set_basemap', style: 'dark' }, true, ctx());
     if (old.outcome === 'refuse' && !old.ack.ok) expect(old.ack.refused).toBe('bad_protocol');
+  });
+});
+
+describe('set_look: the look of the app on the map that runs', () => {
+  it('takes each look of the table, with the ground it stands on or without one', () => {
+    for (const look of Object.keys(LOOKS)) {
+      const got = planVerb(msg({ verb: 'set_look', look, ground: '#080a14' }), true, ctx());
+      if (got.outcome !== 'apply' || !got.ack.ok) throw new Error(`expected ${look} to be worn`);
+      expect(got.command).toEqual({ verb: 'set_look', look, ground: '#080a14' });
+      expect(got.ack.changed).toEqual({ look, ground: '#080a14' });
+      const bare = planVerb(msg({ verb: 'set_look', look }), true, ctx());
+      if (bare.outcome !== 'apply') throw new Error(`expected ${look} to be worn without a ground`);
+      expect(bare.command).toEqual({ verb: 'set_look', look });
+    }
+  });
+
+  it('refuses by name a look that is not in the table, the hologram too', () => {
+    for (const look of [undefined, null, 1, '', 'Blue', 'hologram', 'toString']) {
+      const got = planVerb(msg({ verb: 'set_look', look, ground: '#080a14' }), true, ctx());
+      if (got.outcome !== 'refuse' || got.ack.ok) throw new Error(`expected ${String(look)} to be refused`);
+      expect(got.ack.refused).toBe('invalid_look');
+      expect(got.ack.detail).toContain(`got ${String(look)}`);
+      expect(got.deliverAck).toBe(true);
+    }
+  });
+
+  it('refuses a ground that is no #rrggbb', () => {
+    for (const ground of [null, '', 'white', '#fff', '#12345g', '#1234567', 0, 'url(x)']) {
+      const got = planVerb(msg({ verb: 'set_look', look: 'white', ground }), true, ctx());
+      if (got.outcome !== 'refuse' || got.ack.ok) throw new Error(`expected ${String(ground)} to be refused`);
+      expect(got.ack.refused).toBe('invalid_look');
+      expect(got.ack.detail).toContain('#rrggbb');
+    }
+  });
+
+  it('is refused from a stranger, and never acked', () => {
+    const got = planVerb(msg({ verb: 'set_look', look: 'white' }), false, ctx());
+    if (got.outcome !== 'refuse' || got.ack.ok) throw new Error('expected a refusal');
+    expect(got.deliverAck).toBe(false);
+    expect(got.ack.refused).toBe('origin_not_allowed');
   });
 });
 

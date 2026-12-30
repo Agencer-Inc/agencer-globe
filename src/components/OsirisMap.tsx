@@ -16,9 +16,9 @@ import LiveNewsPreviews, { type PreviewFeed } from '@/components/LiveNewsPreview
 import { attachTerrain, type TerrainStatus } from '@/lib/map-terrain';
 
 import { applyMapProjection } from '@/lib/map-projection';
-import { lookFromAddress } from '@/lib/look';
+import { lookFromAddress, type Look } from '@/lib/look';
 import { routeTileRequest, tileProxyEnabled } from '@/lib/tile-request';
-import { basemapNetwork, basemapStyle, handOverToCarto } from '@/lib/basemap';
+import { basemapNetwork, basemapStyle, handOverToCarto, wearBasemap } from '@/lib/basemap';
 import { createGlobeEdge } from '@/lib/globe-edge';
 import { genericLayers, popupLayers, popupLayerIds } from '@/lib/layers-catalog';
 import {
@@ -60,6 +60,8 @@ interface OsirisMapProps {
    *  ready to its parent then (Dec 3 ride, G1 on a fresh page). */
   onSettled?: () => void;
 
+  /** The look the page wears now. With none of the table's looks in it, the address's own holds. */
+  look?: Look;
   mapStyle?: string;
   sweepData?: any;
   scanTargets?: any[];
@@ -148,12 +150,20 @@ function popupLabel(props: Record<string, unknown>, spec: PopupSpec): string {
   return '';
 }
 
-function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, fitBounds = null, projection = 'globe', terrainEnabled = false, terrainRetry = 0, terrainFocus = 0, onTerrainStatusChange, mapStyle = 'dark', sweepData, scanTargets = [], demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], drawMode = null, onDrawComplete, onDrawProgress, onDrawCancel, drawCommand = null, onMapCenter, route = null, userLocation = null, followUser = false, onFollowInterrupt, navigating = false, aircraftAirports = {}, openFeature = null, onFeatureOpen, onSettled }: OsirisMapProps) {
+function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, fitBounds = null, projection = 'globe', terrainEnabled = false, terrainRetry = 0, terrainFocus = 0, onTerrainStatusChange, look, mapStyle = 'dark', sweepData, scanTargets = [], demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], drawMode = null, onDrawComplete, onDrawProgress, onDrawCancel, drawCommand = null, onMapCenter, route = null, userLocation = null, followUser = false, onFollowInterrupt, navigating = false, aircraftAirports = {}, openFeature = null, onFeatureOpen, onSettled }: OsirisMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const [mapReady, setMapReady] = useState(false);
   const settledArmedRef = useRef(false);
+  const lookRef = useRef(look);
+  lookRef.current = look;
+  /** The look on the map now, a fresh sky each read (lib/look.ts). */
+  const lookNow = useCallback((): Look => {
+    const now = lookRef.current;
+    return now?.worn ? { ...now, sky: { ...now.sky } } : lookFromAddress(window.location.search);
+  }, []);
+  const edgeRef = useRef<ReturnType<typeof createGlobeEdge> | null>(null);
 
   // Do not replay an earlier explicit zoom request after theme/retry remounts.
   const lastTerrainFocus = useRef(terrainFocus);
@@ -341,7 +351,9 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
 
     // A look of the table brings the globe's edge, under the names, before the first picture.
     const { worn } = lookFromAddress(window.location.search);
-    if (worn) map.once('style.load', () => map.addLayer(createGlobeEdge(worn), 'bm-country-label'));
+    edgeRef.current = worn ? createGlobeEdge(worn) : null;
+    const edge = edgeRef.current;
+    if (edge) map.once('style.load', () => map.addLayer(edge, 'bm-country-label'));
 
     map.on('load', () => {
       mapRef.current = map;
@@ -2241,7 +2253,8 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     // Switch to globe and fly to the sweep location
     try {
       applyMapProjection(map, 'globe');
-      map.setSky({ 'sky-color': '#0A0A0F', 'sky-horizon-blend': 0.02, 'horizon-color': '#0A0A0F', 'horizon-fog-blend': 0.02 });
+      const now = lookNow();
+      map.setSky(now.worn ? now.sky : { 'sky-color': '#0A0A0F', 'sky-horizon-blend': 0.02, 'horizon-color': '#0A0A0F', 'horizon-fog-blend': 0.02 });
     } catch { /* projection may not be supported */ }
 
     map.flyTo({ center: centerCoord, zoom: 14, pitch: 50, bearing: -20, duration: 3000, essential: true });
@@ -2291,7 +2304,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     }, 3000);
 
     return () => clearTimeout(timer);
-  }, [mapReady, sweepData, setGeo]);
+  }, [mapReady, sweepData, setGeo, lookNow]);
 
   // Scan Targets visualization
   useEffect(() => {
@@ -2319,7 +2332,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       const configureSky = projectionChanged || firstView;
       if (containerRef.current) containerRef.current.dataset.mapProjection = projection;
       if (projection === 'globe') {
-        const look = lookFromAddress(window.location.search);
+        const look = lookNow();
         // The overview globe's resting tilt, which used to be the initial
         // pitch. Only on a real projection change, so toggling terrain never
         // re-tilts a camera the user has already placed. The first view SNAPS
@@ -2341,7 +2354,22 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     // After the first setup has started its tilt, the map's next idle is the
     // globe settled: only then may the parent's held verbs move the camera.
     armSettledOnce(map, settledArmedRef, onSettled);
-  }, [mapReady, projection, terrainEnabled, onSettled]);
+  }, [mapReady, projection, terrainEnabled, onSettled, lookNow]);
+
+  // The app's look changed under a running map (set_look): only colours move, so the
+  // layers, the pins, the shapes and the camera stay where the user has them.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!mapReady || !map || !look?.worn) return;
+    wearBasemap(map, window.location.search, look.worn);
+    if (edgeRef.current) {
+      edgeRef.current.wear(look.worn);
+    } else {
+      edgeRef.current = createGlobeEdge(look.worn);
+      map.addLayer(edgeRef.current, 'bm-country-label');
+    }
+    map.setSky({ ...look.sky });
+  }, [mapReady, look]);
 
   // Terrain loads only at regional zooms; globe overview stays inexpensive.
   useEffect(() => {

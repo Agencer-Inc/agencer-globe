@@ -173,8 +173,14 @@ export function composeBasemap(carto: StyleSpecification, opts: { network: boole
     Object.assign(sources, carto.sources);
     sources[CARTO_SQUARES] = { type: 'geojson', data: { type: 'FeatureCollection', features: [] } };
   }
-  if (opts.worn) for (const layer of layers) layer.paint = { ...layer.paint, ...wornPaint(layer, opts.worn) };
-  return { version: 8, name: 'osiris-basemap', sources, layers };
+  const style: StyleSpecification = { version: 8, name: 'osiris-basemap', sources, layers };
+  if (opts.worn) {
+    for (const layer of layers) layer.paint = { ...layer.paint, ...wornPaint(layer, opts.worn) };
+    // The page turns to another look at once. MapLibre's own 300 ms fade would leave the
+    // old globe standing on the new ground (maplibre-gl-dev.mjs:15242-15248).
+    style.transition = { duration: 0, delay: 0 };
+  }
+  return style;
 }
 
 /** The web-mercator square of tile z/x/y, as a lng/lat polygon with an id and a zoom. */
@@ -224,6 +230,14 @@ export function handOverToCarto(map: Pick<MapLibreMap, 'on' | 'getSource' | 'get
     console.error(e.error);
     mark(e as unknown as TileEvent, false);
   });
+}
+
+/** Puts a look of the table on the base map that is drawn now: colours only, never the style again. */
+export function wearBasemap(map: Pick<MapLibreMap, 'getLayer' | 'setPaintProperty'>, search: string, worn: WornLook): void {
+  for (const layer of basemapStyle(search, '').layers as AnyLayer[]) {
+    if (!map.getLayer(layer.id)) continue;
+    for (const [key, colour] of Object.entries(wornPaint(layer, worn))) map.setPaintProperty(layer.id, key as 'fill-color', colour);
+  }
 }
 
 /** The style the page starts with, read from the page's own address. */

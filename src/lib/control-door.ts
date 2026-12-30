@@ -8,7 +8,8 @@
  * demand a fresh state report, and open a feature's popup. Every accepted verb
  * answers with an ack naming what changed; every rejected one answers with a
  * refusal named in words.
- * A thirteenth, drop_pin, puts a labelled pin at a coordinate.
+ * A thirteenth, drop_pin, puts a labelled pin at a coordinate. A fourteenth,
+ * set_look, puts a look of the app on the globe that is already there.
  *
  * EVERY VERB HERE PERFORMS. None of them answers a question, and an ack says
  * what CHANGED rather than what is there — so "how far is that?" and "what is
@@ -21,11 +22,12 @@
  *   2. the sender's origin is on the allowlist (NEXT_PUBLIC_CONTROL_ORIGINS)
  *
  * Nothing here touches React or the DOM except installControlDoor, and nothing
- * here imports from next/server or node:*. Its only imports are geo.ts, draw.ts
- * and earth/places.ts, all three of which are pure and import nothing of their
- * own — so the draw verb validates against draw.ts's OWN minimums and fit_bounds
- * against the earth server's OWN box rules, rather than second copies of either,
- * and without dragging a server into the client bundle.
+ * here imports from next/server or node:*. Its only imports are geo.ts, draw.ts,
+ * look.ts and earth/places.ts, all four of which are pure and import nothing of
+ * their own — so the draw verb validates against draw.ts's OWN minimums,
+ * fit_bounds against the earth server's OWN box rules and set_look against the
+ * one table of the looks, rather than second copies of any of them, and without
+ * dragging a server into the client bundle.
  * The module is isomorphic on purpose:
  * next.config.ts reads the same allowlist to build the CSP frame-ancestors
  * header, so the browser's framing policy and this origin check are always the
@@ -50,6 +52,7 @@
 
 import { lngLatProblems } from './geo';
 import { minPoints, type DrawMode } from './draw';
+import { LOOKS, isGround, isLookName, type LookName } from './look';
 import { bboxProblems, type Bbox } from './earth/places';
 
 /** URL query flag that arms the door. Absent -> no listener is ever installed. */
@@ -129,6 +132,7 @@ export type ControlVerb =
   | 'fit_bounds'
   | 'set_projection'
   | 'set_basemap'
+  | 'set_look'
   | 'set_chrome'
   | 'open_camera'
   | 'draw_shape'
@@ -174,6 +178,7 @@ export type RefusalReason =
   | 'invalid_bounds'
   | 'invalid_projection'
   | 'invalid_basemap'
+  | 'invalid_look'
   | 'unknown_camera'
   | 'camera_catalogue_not_ready'
   | 'invalid_geometry'
@@ -224,6 +229,8 @@ export type Command =
   | { verb: 'fit_bounds'; bbox: Bbox; padding: number; maxZoom: number }
   | { verb: 'set_projection'; projection: Projection; clearTerrain: boolean }
   | { verb: 'set_basemap'; style: Basemap }
+  /** `ground` is the colour of the page round the globe; absent, the look's own. */
+  | { verb: 'set_look'; look: LookName; ground?: string }
   | { verb: 'set_chrome'; visible: boolean }
   | { verb: 'open_camera'; cameraId: string }
   /**
@@ -395,7 +402,7 @@ function refusal(
 
 const VERBS: readonly string[] = [
   'set_layers', 'fly_to', 'fit_bounds', 'set_projection', 'set_basemap',
-  'set_chrome', 'open_camera', 'draw_shape', 'clear_shapes', 'set_layer_params',
+  'set_look', 'set_chrome', 'open_camera', 'draw_shape', 'clear_shapes', 'set_layer_params',
   'report_state', 'select_feature', 'drop_pin',
 ];
 
@@ -728,6 +735,36 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
         outcome: 'apply',
         command: { verb: name, style },
         ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { style } },
+      };
+    }
+
+    case 'set_look': {
+      /* The look the app wears, sent each time it changes, with the ground the
+         globe stands on. Only colours change on the map that runs: a reload
+         would take the layers, the pins and the shapes with it.
+
+         'hologram' is refused like any other word: it is a page of its own,
+         opened from the address, and not a look of the app. */
+      const { look, ground } = message;
+      if (!isLookName(look)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_look', `look is one of ${Object.keys(LOOKS).join(', ')}, got ${String(look)}`),
+          deliverAck: true,
+        };
+      }
+      if (ground !== undefined && !isGround(ground)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_look', `ground is a colour written #rrggbb, got ${String(ground)}`),
+          deliverAck: true,
+        };
+      }
+      const worn = { look, ...(ground === undefined ? {} : { ground }) };
+      return {
+        outcome: 'apply',
+        command: { verb: name, ...worn },
+        ack: { v: PROTOCOL, ok: true, id, verb: name, changed: worn },
       };
     }
 

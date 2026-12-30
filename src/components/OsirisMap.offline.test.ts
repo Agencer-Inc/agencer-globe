@@ -28,6 +28,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { featureFilter } from '@maplibre/maplibre-gl-style-spec';
 import { DEFAULT_ACTIVE_LAYERS } from '@/lib/layers-catalog';
 import { PROTOCOL, announceDoorReady, installControlDoor, type Command } from '@/lib/control-door';
+import { wearing } from '@/lib/look';
 
 // Style JSON and MapLibre's options are loosely shaped; the model reads them as MapLibre does, unchecked.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -298,7 +299,8 @@ const model = vi.hoisted(() => {
     isZooming() { return false; }
     getProjection() { return this.projection; }
     setProjection(p: S) { this.projection = p; return this; }
-    setSky() { return this; }
+    sky: S | undefined = undefined;
+    setSky(s: S) { this.sky = s; return this; }
 
     // ── style ──
     addSource(id: string, spec: S) {
@@ -552,6 +554,7 @@ async function mount(search: string): Promise<Mounted> {
     for (const c of pending.splice(0)) {
       if (c.verb === 'fly_to') props = { ...props, flyToLocation: { lat: c.lat, lng: c.lng, zoom: c.zoom, ts: n } };
       if (c.verb === 'set_basemap') props = { ...props, mapStyle: c.style === 'satellite' ? ARCGIS : 'dark' };
+      if (c.verb === 'set_look') props = { ...props, look: wearing(c.look, c.ground) };
       if (c.verb === 'set_projection') props = { ...props, projection: c.projection === 'mercator' ? 'mercator' : 'globe' };
     }
     await rerender({});
@@ -1070,5 +1073,47 @@ describe('a look in the page\'s address', () => {
     const page = await mount(`?control=1&tiles=local${look}`);
     expect(page.map.getLayer('globe-edge')).toBeUndefined();
     expect(page.map.getPaintProperty('bm-water', 'background-color')).toBe('#2C353C');
+  });
+});
+
+describe('set_look under a running map', () => {
+  /** The colours the base map paints with now, layer by layer. */
+  const colours = (map: InstanceType<typeof model.ModelMap>) =>
+    Object.fromEntries(map.layers.filter((l) => l.source?.startsWith?.('bm-') || l.id === 'bm-water').map((l) => [l.id, { ...l.paint }]));
+
+  it('takes the new look\'s colours, and loads nothing, moves nothing and drops no layer', async () => {
+    const page = await mount('?control=1&tiles=local&look=blue&ground=%23080a14');
+    const [asks, ids, moves] = [[...page.map.asks], page.map.layers.map((l: Spec) => l.id), page.map.camera.length];
+    const [ack] = await page.send({ verb: 'set_look', look: 'white', ground: '#f9f5ee' });
+    expect(ack).toMatchObject({ ok: true, changed: { look: 'white', ground: '#f9f5ee' } });
+    const worn = colours(page.map);
+    expect(page.map.sky).toMatchObject({ 'sky-color': '#f9f5ee', 'atmosphere-blend': 0 });
+    expect(page.map.asks).toEqual(asks);
+    expect(page.map.layers.map((l: Spec) => l.id)).toEqual(ids);
+    expect(page.map.camera).toHaveLength(moves);
+    expect(page.map.unknown).not.toContain('setStyle');
+    expect(model.ModelMap.all).toHaveLength(1);
+
+    // The same colours as a page opened in that look.
+    const fresh = await mount('?control=1&tiles=local&look=white&ground=%23f9f5ee');
+    expect(worn).toEqual(colours(fresh.map));
+  });
+
+  it('puts a look, with its edge, on a page opened without one', async () => {
+    const page = await mount('?control=1&tiles=local');
+    expect(page.map.getLayer('globe-edge')).toBeUndefined();
+    await page.send({ verb: 'set_look', look: 'white', ground: '#f9f5ee' });
+    const ids = page.map.layers.map((l: Spec) => l.id);
+    expect(ids.indexOf('globe-edge')).toBe(ids.indexOf('bm-country-label') - 1);
+    expect(page.map.getPaintProperty('bm-land', 'fill-color')).toBe('#FBFBF9');
+    expect(page.map.errors).toEqual([]);
+  });
+
+  it('the look worn now holds when the globe comes back from the flat map', async () => {
+    const page = await mount('?control=1&tiles=local&look=blue&ground=%23080a14');
+    await page.send({ verb: 'set_look', look: 'white', ground: '#f9f5ee' });
+    await page.send({ verb: 'set_projection', projection: 'mercator' });
+    await page.send({ verb: 'set_projection', projection: 'globe' });
+    expect(page.map.sky).toMatchObject({ 'sky-color': '#f9f5ee' });
   });
 });
