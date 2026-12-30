@@ -20,6 +20,7 @@ import { lookFromAddress, menusOff, mix, type Look } from '@/lib/look';
 import { routeTileRequest, tileProxyEnabled } from '@/lib/tile-request';
 import { basemapNetwork, basemapSource, basemapStyle, handOverToCarto, wearBasemap } from '@/lib/basemap';
 import { createGlobeEdge } from '@/lib/globe-edge';
+import { dataInk, dressData } from '@/lib/data-ink';
 import { genericLayers, popupLayers, popupLayerIds } from '@/lib/layers-catalog';
 import {
   paintIds, paintLayerIds, circlePaint, labelLayout, labelPaint, rowsToFeatureCollection,
@@ -164,6 +165,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     return now?.worn ? { ...now, sky: { ...now.sky } } : lookFromAddress(window.location.search);
   }, []);
   const edgeRef = useRef<ReturnType<typeof createGlobeEdge> | null>(null);
+  const dataInkRef = useRef<ReturnType<typeof dressData> | null>(null);
   /** The page's address takes the menus away, and it does not change while the page stands. */
   const noMenus = menusOff(window.location.search);
 
@@ -351,8 +353,10 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     // CARTO's land shows square by square, where its tiles land; the pack's shows elsewhere.
     handOverToCarto(map);
 
-    // A look of the table brings the globe's edge, under the names, before the first picture.
+    // A look of the table brings the globe's edge, under the names, before the first picture,
+    // and its own colours for every data layer that is added from here on.
     const { worn } = lookFromAddress(window.location.search);
+    dataInkRef.current = dressData(map, worn);
     edgeRef.current = worn ? createGlobeEdge(worn) : null;
     const edge = edgeRef.current;
     if (edge) map.once('style.load', () => map.addLayer(edge, 'bm-country-label'));
@@ -1116,7 +1120,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
             if (!d?.segments?.length) { mark('unavailable'); return; }
             layer.setOrbit(
               d.segments.map((seg: number[][]) => seg.map(([lng, lat, altKm]) => ({ lng, lat, altKm }))),
-              parseColor(satColorFor(p.category, p.color, paletteRef.current)),
+              parseColor(dataInk(satColorFor(p.category, p.color, paletteRef.current), lookNow().worn)),
             );
             mark('ready', typeof d.periodMinutes === 'number' ? d.periodMinutes : null);
           })
@@ -1734,12 +1738,13 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
         map.updateImage(id, { width: size, height: size, data: new Uint8Array(ctx.getImageData(0, 0, size, size).data) });
       };
 
-      updateMapIcon('plane-cyan', palette.flightCivil, 24);
-      updateMapIcon('plane-green', palette.flightPrivate, 24);
-      updateMapIcon('plane-pink', palette.flightGov, 24);
-      updateMapIcon('plane-red', palette.flightMilitary, 24);
-      updateMapIcon('plane-grey', palette.flightUnknown, 24);
-    }, [mapReady, palette]);
+      const { worn } = lookNow();
+      updateMapIcon('plane-cyan', dataInk(palette.flightCivil, worn), 24);
+      updateMapIcon('plane-green', dataInk(palette.flightPrivate, worn), 24);
+      updateMapIcon('plane-pink', dataInk(palette.flightGov, worn), 24);
+      updateMapIcon('plane-red', dataInk(palette.flightMilitary, worn), 24);
+      updateMapIcon('plane-grey', dataInk(palette.flightUnknown, worn), 24);
+    }, [mapReady, palette, look, lookNow]);
 
     /* Cameras are circles and a label, so no image to rebuild — the colour is
        a paint property on each. */
@@ -1762,11 +1767,11 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     lng: s.lng,
     lat: s.lat,
     altKm: s.alt,
-    color: parseColor(satColorFor(s.category, s.color, palette)),
+    color: parseColor(dataInk(satColorFor(s.category, s.color, palette), lookNow().worn)),
     // Stations are the ones an operator is usually looking for, so they get
     // to be findable in a field of several hundred identical dots.
     size: s.category === 'science' || /ISS|TIANGONG/i.test(s.name || '') ? 2.2 : 1,
-  })), [palette]);
+  })), [palette, look, lookNow]);
 
   /**
    * Re-points the selection at the same satellite after a refresh.
@@ -2365,6 +2370,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     const map = mapRef.current;
     if (!mapReady || !map || !look?.worn) return;
     wearBasemap(map, window.location.search, look.worn);
+    dataInkRef.current?.wear(look.worn);
     if (edgeRef.current) {
       edgeRef.current.wear(look.worn);
     } else {

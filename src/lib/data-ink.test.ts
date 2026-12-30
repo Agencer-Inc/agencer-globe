@@ -1,0 +1,142 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { latest, normalizePropertyExpression } from '@maplibre/maplibre-gl-style-spec';
+import { dataInk, dressData } from './data-ink';
+import { genericLayers } from './layers-catalog';
+import { circlePaint, labelPaint } from './layer-paint';
+import { LOOKS, wearing, type LookName } from './look';
+import { MAP_DEFAULTS } from './map-palette';
+
+const worn = (name: LookName) => wearing(name).worn!;
+const LIGHT: LookName[] = ['white', 'wmono', 'wpaper'];
+
+/** A map that keeps what it is told, layer by layer. */
+function plainMap() {
+  const layers = new Map<string, Record<string, unknown>>();
+  const map = {
+    addLayer: vi.fn((layer: { id: string; paint?: Record<string, unknown> }) => { layers.set(layer.id, { ...layer.paint }); return map; }),
+    setPaintProperty: vi.fn((id: string, key: string, value: unknown) => { layers.get(id)![key] = value; return map; }),
+    getLayer: (id: string) => layers.get(id),
+  };
+  return { map, layers, raw: { add: map.addLayer, set: map.setPaintProperty }, dress: (name?: LookName) => dressData(map as never, name && worn(name)) };
+}
+const add = (map: unknown, id: string, paint?: Record<string, unknown>) => (map as { addLayer(l: unknown): void }).addLayer({ id, type: 'circle', source: 's', ...(paint ? { paint } : {}) });
+const set = (map: unknown, id: string, key: string, value: unknown) => (map as { setPaintProperty(i: string, k: string, v: unknown): void }).setPaintProperty(id, key, value);
+
+const QUAKE = ['interpolate', ['linear'], ['get', 'magnitude'], 2.5, '#F9A825', 6, '#D32F2F'];
+
+describe('the data layers in a look', () => {
+  it('with no look every layer and every colour goes on as it is', () => {
+    const { map, raw, dress } = plainMap();
+    dress();
+    const layer = { id: 'eq', type: 'circle', source: 's', paint: { 'circle-color': QUAKE, 'circle-stroke-color': '#000' } };
+    (map as unknown as { addLayer(l: unknown): void }).addLayer(layer);
+    expect(raw.add.mock.calls[0][0]).toBe(layer);
+    set(map, 'eq', 'circle-color', '#00E5FF');
+    expect(raw.set).toHaveBeenLastCalledWith('eq', 'circle-color', '#00E5FF', undefined);
+  });
+
+  it('on a light look: the darker value inside any expression, the ring and the halo in the land\'s colour', () => {
+    const { map, layers, dress } = plainMap();
+    dress('white');
+    add(map, 'eq', { 'circle-color': QUAKE, 'circle-stroke-color': '#04040A', 'circle-opacity': 0.5 });
+    add(map, 'eq-label', { 'text-color': '#f9a825', 'text-halo-color': '#000' });
+    expect(layers.get('eq')).toEqual({ 'circle-color': ['interpolate', ['linear'], ['get', 'magnitude'], 2.5, '#9D6204', 6, '#D32F2F'], 'circle-stroke-color': '#FBFBF9', 'circle-opacity': 0.5 });
+    expect(layers.get('eq-label')).toEqual({ 'text-color': '#9D6204', 'text-halo-color': '#FBFBF9' });
+  });
+
+  it('a colour that comes with the row is looked up by the map, whatever its case, and an unknown one stays', () => {
+    const { map, layers, dress } = plainMap();
+    dress('white');
+    add(map, 'balloon', { 'circle-color': ['get', 'color'] });
+    // Read as MapLibre reads it, one row at a time.
+    const paint = normalizePropertyExpression(layers.get('balloon')!['circle-color'] as never, 'circle-color', latest.paint_circle['circle-color'] as never);
+    const drawn = (color: string) => String(paint.evaluate({ zoom: 2 }, { type: 1, properties: { color } } as never));
+    const as = (hex: string) => `rgba(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(',')},1)`;
+    expect(['#00E5FF', '#00e5ff', '#123456'].map(drawn)).toEqual(['#007A99', '#007A99', '#123456'].map(as));
+  });
+
+  it('a change of look starts from the colours as the page wrote them, those of every later frame too', () => {
+    const { map, layers, raw, dress } = plainMap();
+    const data = dress('blue');
+    add(map, 'arc', { 'line-color': '#00E5FF', 'line-width': 2 });
+    add(map, 'gone', { 'line-color': '#00E5FF' });
+    layers.delete('gone');
+    expect(layers.get('arc')!['line-color']).toBe('#00E5FF');
+    data.wear(worn('white'));
+    expect(layers.get('arc')).toEqual({ 'line-color': '#007A99', 'line-width': 2 });
+    set(map, 'arc', 'line-color', '#FFD700');
+    set(map, 'arc', 'line-width', 4);
+    expect(layers.get('arc')).toEqual({ 'line-color': '#816E03', 'line-width': 4 });
+    data.wear(worn('dark'));
+    expect(layers.get('arc')).toEqual({ 'line-color': '#FFD700', 'line-width': 4 });
+    expect(raw.set.mock.calls.map(([id]) => id)).not.toContain('gone');
+  });
+
+  it('a layer that did not come through addLayer, the base map\'s, keeps the value it is given', () => {
+    const { map, layers, dress } = plainMap();
+    layers.set('bm-country-label', {});
+    dress('white');
+    set(map, 'bm-country-label', 'text-halo-color', '#000');
+    expect(layers.get('bm-country-label')).toEqual({ 'text-halo-color': '#000' });
+  });
+
+  it.each(['blue', 'white', 'dark', 'wmono', 'dmono'] as const)('a dropped pin on %s is the look\'s own dot, its name in the look\'s ink', (name) => {
+    const { map, layers, dress } = plainMap();
+    dress(name);
+    add(map, 'dropped-pins-dot', { 'circle-color': '#00E5FF', 'circle-stroke-color': '#FFFFFF' });
+    add(map, 'dropped-pins-label', { 'text-color': '#00E5FF', 'text-halo-color': '#04040A' });
+    const row = LOOKS[name];
+    expect(layers.get('dropped-pins-dot')).toEqual({ 'circle-color': row.dot, 'circle-stroke-color': row.land });
+    expect(layers.get('dropped-pins-label')).toEqual({ 'text-color': row.ink, 'text-halo-color': row.land });
+  });
+});
+
+// ── CAN IT BE SEEN ──
+// Every colour the page draws data with, read where it is written, so a new pale one goes red here.
+
+const light = (hex: string) => {
+  const full = hex.length === 4 ? hex.replace(/[0-9a-f]/gi, '$&$&') : hex;
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(full.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+/** WCAG's contrast of two colours, 1 to 21. */
+const contrast = (a: string, b: string) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05);
+
+const HEX = /#(?:[0-9a-f]{6}|[0-9a-f]{3})\b/gi;
+const read = (path: string) => readFileSync(join(__dirname, '..', path), 'utf8');
+const coloursIn = (text: string) => new Set((text.match(HEX) ?? []).map((c) => c.toLowerCase()));
+
+const handWritten = [...read('components/OsirisMap.tsx').matchAll(/'(?:circle|line|fill|text)-color': ?([\s\S]*?)(?='[a-z-]+':|\})/g)].map((m) => m[1]).join(' ');
+const DRAWN: Record<string, Set<string>> = {
+  'the layers written by hand': coloursIn(handWritten),
+  'the catalogue\'s layers': coloursIn(JSON.stringify(genericLayers().flatMap(({ paint }) => [circlePaint(paint)['circle-color'], labelPaint(paint)['text-color']]))),
+  'the planes, the cameras and the satellites': coloursIn(JSON.stringify(MAP_DEFAULTS)),
+  'the satellites\' feed': coloursIn(read('app/api/satellites/route.ts')),
+  'the devices of a sweep': coloursIn(read('lib/osint-utils.ts')),
+  'the shapes': coloursIn(read('lib/draw.ts')),
+};
+/** The night is a shade on the globe, the casing the light line round a route: neither is a mark. */
+const NO_MARK = ['#000022', '#0d0030', '#001014'];
+
+describe('on a light look every data colour can be seen', () => {
+  it('the readings find the colours (Law 31)', () => {
+    expect(contrast('#000000', '#ffffff')).toBeCloseTo(21, 5);
+    expect(contrast('#00e5ff', LOOKS.white.sea)).toBeLessThan(1.5);
+    for (const [name, wanted] of Object.entries({ 'the layers written by hand': '#26c6da', 'the catalogue\'s layers': '#b3e5fc', 'the planes, the cameras and the satellites': '#ff9500', 'the satellites\' feed': '#90ee90', 'the devices of a sweep': '#39ff14', 'the shapes': '#ab47bc' })) {
+      expect([...DRAWN[name]], name).toContain(wanted);
+    }
+  });
+
+  it.each(LIGHT.flatMap((name) => Object.keys(DRAWN).map((what) => [what, name] as const)))('%s, on %s', (what, name) => {
+    const pale = [...DRAWN[what]].filter((c) => !NO_MARK.includes(c)).map((c) => [c, dataInk(c, worn(name))])
+      .filter(([, shown]) => Math.min(contrast(shown, LOOKS[name].sea), contrast(shown, LOOKS[name].land)) < 3);
+    expect(pale).toEqual([]);
+  });
+
+  it('a dark look keeps every one as it is', () => {
+    for (const name of ['blue', 'dark', 'dmono', 'dpaper'] as const) expect(dataInk('#00E5FF', worn(name))).toBe('#00E5FF');
+    expect(dataInk('#00E5FF', undefined)).toBe('#00E5FF');
+  });
+});

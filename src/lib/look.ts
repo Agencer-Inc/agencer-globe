@@ -22,6 +22,28 @@ export type LookRow = {
   ink: string;
   /** Drawn with a pencil: no light, no shadow. */
   paper?: true;
+  /** On a light ground: each colour of a data layer that cannot be seen there, with the darker one in its place. */
+  data?: Readonly<Record<string, string>>;
+};
+
+/**
+ * The darker values of the data layers, the same for every light look: the same
+ * hue, dark enough to stand out from the sea and the land (3 to 1 or more). A
+ * colour that can be seen there already is not in it. The one light value is the
+ * night, which is a shade on the globe and not a mark.
+ */
+const DATA_ON_LIGHT: Readonly<Record<string, string>> = {
+  '#000022': '#93979D',
+  '#ffffff': '#565C68', '#fff': '#565C68', '#eceff1': '#5E7280', '#b0bec5': '#5D747F', '#9e9e9e': '#707070', '#9b978e': '#747066', '#78909c': '#5D747F', '#bcaaa4': '#846A61',
+  '#00e5ff': '#007A99', '#26c6da': '#177B88', '#4dd0e1': '#177B88', '#80deea': '#167B88', '#b2ebf2': '#177A87', '#00bcd4': '#047C8C', '#26a69a': '#1C7C73',
+  '#87ceeb': '#1A789E', '#29b6f6': '#0777AA', '#40c4ff': '#0476A9', '#b3e5fc': '#0776A9', '#e1f5fe': '#0677AA', '#448aff': '#0D65F9', '#4285f4': '#1467F1', '#2979ff': '#0C64F9',
+  '#7986cb': '#5A6ABF', '#9fa8da': '#5B6AC0', '#c5cae9': '#5A68C0', '#b39ddb': '#805CC3', '#e040fb': '#BD06DC', '#ff00ff': '#C705C7', '#ec407a': '#D91658', '#f48fb1': '#DA1557',
+  '#00e676': '#17804F', '#00ff88': '#17804F', '#90ee90': '#148214', '#39ff14': '#178103', '#76ff03': '#3C7F03', '#8bc34a': '#547A28',
+  '#ffd700': '#816E03', '#ffd54f': '#8B6B04', '#d4af37': '#866D1D', '#ffb300': '#936804', '#ffab00': '#956504', '#f9a825': '#9D6204', '#ffa726': '#A16204', '#ff9500': '#A26004', '#ff9800': '#9F6004',
+  '#e65100': '#C24805', '#ff6d00': '#B85105', '#ff6b00': '#BA5105', '#ff8a65': '#D03605',
+  '#ff0000': '#D00000', '#ff3d3d': '#D50A0A', '#ff3b30': '#D50A0A', '#ff3d57': '#D5062A', '#ff1744': '#D5062A', '#ff6b6b': '#D50A0A',
+  // The dark casing under a route: it is the light line round it here.
+  '#001014': '#FFFFFF',
 };
 
 /**
@@ -31,11 +53,11 @@ export type LookRow = {
  */
 export const LOOKS: Readonly<Record<LookName, LookRow>> = {
   blue: { sea: '#0C1838', land: '#1D3068', border: '#4A66B4', coast: '#3B57A6', rim: '#6E9BFF', dot: '#7FE3B0', ground: '#14306B', ink: '#F6F8FF' },
-  white: { sea: '#D3DEE9', land: '#FBFBF9', border: '#B4BECB', coast: '#A9B6C5', rim: '#FFFFFF', dot: '#17804F', ground: '#D3DAE6', ink: '#15181E' },
+  white: { sea: '#D3DEE9', land: '#FBFBF9', border: '#B4BECB', coast: '#A9B6C5', rim: '#FFFFFF', dot: '#17804F', ground: '#D3DAE6', ink: '#15181E', data: DATA_ON_LIGHT },
   dark: { sea: '#17191C', land: '#292B2F', border: '#54575E', coast: '#44474E', rim: '#9AA3B5', dot: '#7FE3B0', ground: '#1B1B1F', ink: '#F4F4F6' },
-  wmono: { sea: '#DBDBDD', land: '#FCFCFC', border: '#B9B9BD', coast: '#A9A9AD', rim: '#FFFFFF', dot: '#111113', ground: '#CFCFD3', ink: '#0E0E10' },
+  wmono: { sea: '#DBDBDD', land: '#FCFCFC', border: '#B9B9BD', coast: '#A9A9AD', rim: '#FFFFFF', dot: '#111113', ground: '#CFCFD3', ink: '#0E0E10', data: DATA_ON_LIGHT },
   dmono: { sea: '#0B0B0C', land: '#232325', border: '#555558', coast: '#434346', rim: '#8E8E92', dot: '#FFFFFF', ground: '#000000', ink: '#FAFAFA' },
-  wpaper: { sea: '#F3F0E7', land: '#F3F0E7', border: '#35322D', coast: '#35322D', rim: '#35322D', dot: '#2B2925', ground: '#F3F0E7', ink: '#2B2925', paper: true },
+  wpaper: { sea: '#F3F0E7', land: '#F3F0E7', border: '#35322D', coast: '#35322D', rim: '#35322D', dot: '#2B2925', ground: '#F3F0E7', ink: '#2B2925', paper: true, data: DATA_ON_LIGHT },
   dpaper: { sea: '#1D1C1A', land: '#1D1C1A', border: '#CFC9BB', coast: '#CFC9BB', rim: '#CFC9BB', dot: '#D3CDBF', ground: '#1D1C1A', ink: '#D3CDBF', paper: true },
 };
 

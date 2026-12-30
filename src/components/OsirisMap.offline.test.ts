@@ -1081,6 +1081,37 @@ describe('a look in the page\'s address', () => {
   });
 });
 
+describe('the data layers in a look (lib/data-ink.ts)', () => {
+  const quakes = (page: Mounted) => [page.map.getPaintProperty('eq-label', 'text-color'), page.map.getPaintProperty('eq-label', 'text-halo-color')];
+
+  it('take the darker colours on a light look, their own again on a dark one', async () => {
+    const page = await mount('?control=1&tiles=local&look=white');
+    expect(quakes(page)).toEqual(['#9D6204', '#FBFBF9']);
+    await page.send({ verb: 'set_look', look: 'dark' });
+    expect(quakes(page)).toEqual(['#F9A825', '#000']);
+    await page.send({ verb: 'set_look', look: 'wmono' });
+    expect(quakes(page)).toEqual(['#9D6204', '#FCFCFC']);
+    expect(page.map.errors).toEqual([]);
+  });
+
+  it('without a look are the page as it was', async () => {
+    const page = await mount('?control=1&tiles=local');
+    expect(quakes(page)).toEqual(['#F9A825', '#000']);
+    expect(page.map.getPaintProperty('day-night-fill', 'fill-color')).toBe('#000022');
+  });
+
+  it('the planes are drawn again in the look\'s colours', async () => {
+    const inks: string[] = [];
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+      () => new Proxy({}, { get: (_t, k) => (k === 'getImageData' ? () => ({ data: new Uint8ClampedArray(4) }) : () => undefined), set: (_t, k, v) => { if (k === 'fillStyle') inks.push(v); return true; } }) as never,
+    );
+    const page = await mount('?control=1&tiles=local&look=white');
+    expect(inks.at(-5)).toBe('#007A99');
+    await page.send({ verb: 'set_look', look: 'blue' });
+    expect(inks.at(-5)).toBe('#00e5ff');
+  });
+});
+
 describe('set_look under a running map', () => {
   /** The colours the base map paints with now, layer by layer. */
   const colours = (map: InstanceType<typeof model.ModelMap>) =>

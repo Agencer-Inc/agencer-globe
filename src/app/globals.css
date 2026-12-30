@@ -526,6 +526,12 @@ html[data-menus="none"] main > button { display: none !important; }
    would show the frame as a box while it lasts. */
 html[data-look], html[data-look] body, html[data-look] main { background: var(--look-ground); transition: none; }
 
+/* A popup is written as dark glass, in its own style strings (OsirisMap.tsx). On a
+   light look its light is turned over and its hues are kept; a picture in it is
+   turned back. */
+html:is([data-look="white"], [data-look="wmono"], [data-look="wpaper"]) .maplibregl-popup-content,
+html:is([data-look="white"], [data-look="wmono"], [data-look="wpaper"]) .maplibregl-popup-content :is(img, video, iframe) { filter: invert(1) hue-rotate(180deg); }
+
 /* ═══════════════════════════════════════════════════════════════
    RESPONSIVE BREAKPOINTS
    ═══════════════════════════════════════════════════════════════ */

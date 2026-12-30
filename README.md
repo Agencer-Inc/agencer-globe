@@ -264,6 +264,9 @@ The app's own looks are worn the same way: `?look=blue`, `white`, `dark`,
 ground and names. `?ground=%23080a14` (a `#rrggbb` colour) is the very colour of
 the page the globe stands in, so no box shows round it; without it the look's
 own ground holds. Under a running map the verb `set_look` does the same.
+On a light look the data layers take the darker values of the table's `data`,
+one for each colour that cannot be seen there; a new layer in a pale colour
+needs its line in it (`src/lib/data-ink.test.ts` goes red without one).
 
 `?menus=none` leaves only the globe: no panel, button, bar, legend, close cross
 or toggle, and no key or verb brings them back (`set_chrome` with
