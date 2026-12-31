@@ -1331,7 +1331,7 @@ describe('a layer that he asks for by its name is drawn', () => {
     const planes = (n: number) => Array.from({ length: n }, (_, i) => ({ lng: i / 100, lat: 51, callsign: `T${i}` }));
     await page.rerender({ data: { commercial_flights: planes(25), private_jets: planes(4), military_flights: planes(3) }, activeLayers: { ...NONE, flights: true, jets: true, military: true } });
     const drawn = async (source: string, zoom: number) => {
-      const layer = page.map.getStyle().layers.find((l: Spec) => l.source === source), kept = featureFilter(layer.filter, 'planes').filter;
+      const layer = page.map.getStyle().layers.find((l: Spec) => l.source === source)!, kept = featureFilter(layer.filter, 'planes').filter;
       return ((await (page.map.getSource(source) as Spec).getData()) as Spec).features.filter((f: Spec) => kept({ zoom }, f as never)).length;
     };
     expect([await drawn('flights', 2), await drawn('jets', 2), await drawn('military', 2)]).toEqual([3, 2, 3]);
