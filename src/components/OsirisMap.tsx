@@ -20,7 +20,8 @@ import { inkOnGround, lookFromAddress, menusOff, mix, type Look } from '@/lib/lo
 import { routeTileRequest, tileProxyEnabled } from '@/lib/tile-request';
 import { basemapNetwork, basemapSource, basemapStyle, handOverToCarto, wearBasemap } from '@/lib/basemap';
 import { showRelief } from '@/lib/relief';
-import { BUILDINGS_FROM, buildingColour, closeEnough } from '@/lib/buildings';
+import { BUILDINGS_FROM, buildingColour } from '@/lib/buildings';
+import { seeFromTheSide, type Tilt } from '@/lib/stand-up';
 import { createGlobeEdge } from '@/lib/globe-edge';
 import { pictureOf } from '@/lib/map-picture';
 import { dataInk, dressData, dressPopup } from '@/lib/data-ink';
@@ -52,7 +53,7 @@ interface OsirisMapProps {
   onMouseCoords?: (coords: { lat: number; lng: number }) => void;
   onRightClick?: (coords: { lat: number; lng: number }) => void;
   onViewStateChange?: (vs: { zoom: number; latitude: number }) => void;
-  flyToLocation?: { lat: number; lng: number; zoom?: number; ts: number } | null;
+  flyToLocation?: { lat: number; lng: number; zoom?: number; pitch?: number; ts: number } | null;
   /** A box to frame, from the control door's fit_bounds verb. */
   fitBounds?: { bbox: [number, number, number, number]; padding: number; maxZoom: number; ts: number } | null;
   projection?: 'mercator' | 'globe';
@@ -2431,6 +2432,10 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     map.easeTo({ zoom: Math.max(10.5, map.getZoom()), pitch: 45, duration: 650 });
   }, [mapReady, terrainFocus, terrainEnabled]);
 
+  // Without menus nobody tilts the globe by a button, so an order's camera stands upright, but where the houses or the mountains are on.
+  const { terrain_3d: houses, terrain_elevation: mountains } = activeLayers;
+  const upright = noMenus && !houses && !mountains ? { pitch: 0 } : {};
+
   // Fly-to
   useEffect(() => {
     if (!mapReady || !mapRef.current || !flyToLocation) return;
@@ -2442,6 +2447,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     mapRef.current.flyTo({
       center: [flyToLocation.lng, flyToLocation.lat],
       zoom: flyToLocation.zoom ?? mapRef.current.getZoom(),
+      ...(flyToLocation.pitch === undefined ? upright : { pitch: flyToLocation.pitch }),
       duration: 2000,
     });
   }, [mapReady, flyToLocation]);
@@ -2456,6 +2462,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     mapRef.current.fitBounds([[west, south], [east, north]], {
       padding: fitBounds.padding,
       maxZoom: fitBounds.maxZoom,
+      ...upright,
       duration: 900,
     });
   }, [mapReady, fitBounds]);
@@ -2517,28 +2524,13 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     }
   }, [mapReady, activeLayers.terrain_3d, look, noMenus]);
 
-  // Buildings are drawn from close alone. He asks for them by their name, over a town, and the camera stood as high as the
-  // whole town needs: he saw streets. So it goes down to the middle of that town, once for each order. It stands upright again
-  // when they go off.
-  const lookedDown = useRef(false);
+  // Houses and mountains stand up from the ground, and the camera sees them from the side (lib/stand-up.ts).
+  const tilted = useRef<Tilt | null>(null);
+  const lastOrder = Math.max(fitBounds?.ts ?? 0, flyToLocation?.ts ?? 0);
   useEffect(() => {
-    const map = mapRef.current;
-    if (!mapReady || !map || !noMenus) return;
-    if (!activeLayers.terrain_3d) {
-      if (lookedDown.current) map.easeTo({ pitch: 0, duration: 900 });
-      lookedDown.current = false;
-      return;
-    }
-    const goDown = () => {
-      const to = closeEnough(map.getZoom());
-      if (to === undefined) return;
-      lookedDown.current = true;
-      map.easeTo({ zoom: to, pitch: 55, duration: 2600 });
-    };
-    if (!map.isMoving()) { goDown(); return; }
-    map.once('moveend', goDown);
-    return () => { map.off('moveend', goDown); };
-  }, [mapReady, noMenus, activeLayers.terrain_3d, fitBounds, flyToLocation]);
+    if (!mapReady || !mapRef.current || !noMenus) return;
+    return seeFromTheSide(mapRef.current, { houses, mountains, order: lastOrder }, tilted);
+  }, [mapReady, noMenus, houses, mountains, lastOrder]);
 
   // Satellite / Dark style switching
   useEffect(() => {

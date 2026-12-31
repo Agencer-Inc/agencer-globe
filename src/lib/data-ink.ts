@@ -1,5 +1,6 @@
 import type { Map as MapLibreMap } from 'maplibre-gl';
 import { channels, contrast, mix, onLight, seenOn, toHex, type WornLook } from './look';
+import { RELIEF_LAYERS, SHADE_LAYER } from './relief';
 
 type Paint = Record<string, unknown>;
 type DataMap = Pick<MapLibreMap, 'addLayer' | 'setPaintProperty' | 'getLayer'>;
@@ -11,7 +12,14 @@ const OF_THE_LOOK: Record<string, Record<string, 'dot' | 'land' | 'ink'>> = {
   'dropped-pins-dot': { 'circle-color': 'dot', 'circle-stroke-color': 'land' },
   'dropped-pins-label': { 'text-color': 'ink', 'text-halo-color': 'land' },
   'cctv-glow': { 'circle-color': 'land' },
+  // The page draws the lines of the attacks and those between the spots of malware in black: on a dark globe nobody saw them.
+  'cyber-arcs-atmo': { 'line-color': 'ink' }, 'cyber-arcs-glow': { 'line-color': 'ink' }, 'cyber-arcs-core': { 'line-color': 'ink' }, 'cyber-arcs-flow': { 'line-color': 'ink' },
+  'cyber-impacts': { 'circle-color': 'ink' }, 'cyber-heads': { 'circle-color': 'ink', 'circle-stroke-color': 'land' }, 'cyber-labels': { 'text-color': 'ink', 'text-halo-color': 'land' },
+  'network-mesh-atmo': { 'line-color': 'ink' }, 'network-mesh-glow': { 'line-color': 'ink' }, 'network-mesh-core': { 'line-color': 'ink' },
 };
+
+/** The mountains are land, not data: their colours are made of the look's own already (relief.ts), and stay as written. */
+const LAND: readonly string[] = [...RELIEF_LAYERS, SHADE_LAYER];
 
 /** One data colour as it is drawn in the look worn now; itself on a dark look of the table, and with no look. In a colour of his own, one that no table holds is reckoned here. */
 export function dataInk(colour: string, worn: WornLook | undefined): string {
@@ -37,7 +45,7 @@ function darker(value: unknown, worn: WornLook): unknown {
 }
 
 function dressed(id: string, key: string, value: unknown, worn: WornLook | undefined): unknown {
-  if (!worn || !isColour(key)) return value;
+  if (!worn || !isColour(key) || LAND.includes(id)) return value;
   const own = OF_THE_LOOK[id]?.[key];
   if (own) return worn[own];
   if (!worn.data) return value;
@@ -102,8 +110,10 @@ export function dressData(map: DataMap, start: WornLook | undefined): { wear(wor
   const set = map.setPaintProperty.bind(map) as (id: string, key: string, value: unknown, options?: unknown) => MapLibreMap;
 
   map.addLayer = (layer, beforeId) => {
-    const paint = 'paint' in layer ? (layer.paint as Paint | undefined) : undefined;
-    if (!paint) return add(layer, beforeId);
+    const own = OF_THE_LOOK[layer.id], given = 'paint' in layer ? (layer.paint as Paint | undefined) : undefined;
+    if (!given) return add(layer, beforeId);
+    // A key of the table that the page leaves out would be the engine's black.
+    const paint: Paint = { ...own, ...given };
     written.set(layer.id, Object.fromEntries(Object.entries(paint).filter(([key]) => isColour(key))));
     if (!worn) return add(layer, beforeId);
     const now = Object.fromEntries(Object.entries(paint).map(([key, value]) => [key, dressed(layer.id, key, value, worn)]));

@@ -5,7 +5,7 @@ import { latest, normalizePropertyExpression } from '@maplibre/maplibre-gl-style
 import { dataInk, dressData, dressPopup } from './data-ink';
 import { genericLayers } from './layers-catalog';
 import { circlePaint, labelPaint } from './layer-paint';
-import { LOOKS, mix, wearing, type LookName } from './look';
+import { contrast as contrastOf, LOOKS, mix, wearing, type LookName } from './look';
 import { OWN_ROWS } from './own-rows.fixture';
 import { MAP_DEFAULTS } from './map-palette';
 
@@ -91,6 +91,38 @@ describe('the data layers in a look', () => {
     const row = LOOKS[name];
     expect(layers.get('dropped-pins-dot')).toEqual({ 'circle-color': row.dot, 'circle-stroke-color': row.land });
     expect(layers.get('dropped-pins-label')).toEqual({ 'text-color': row.ink, 'text-halo-color': row.land });
+  });
+});
+
+describe('the lines that the page draws in black', () => {
+  const src = readFileSync(join(__dirname, '../components/OsirisMap.tsx'), 'utf8').replace(/\r\n/g, '\n');
+  /** What the page writes for a layer of these two kinds: its own colour, or none, which is the engine's black. */
+  const drawn = [...src.matchAll(/id: '((?:cyber|network)-[a-z-]+)', type: '(line|circle)'[^\n]*paint: \{([\s\S]*?)\n {6}\}\}/g)].map(([, id, type, paint]) => ({ id, key: `${type}-color`, colour: new RegExp(`'${type}-color': '(#[0-9a-f]+)'`, 'i').exec(paint)?.[1] }));
+
+  it('the reading finds them (Law 31)', () => {
+    expect(drawn.map(({ id }) => id)).toEqual(expect.arrayContaining(['cyber-arcs-core', 'cyber-heads', 'network-mesh-core']));
+    expect(drawn.length).toBeGreaterThanOrEqual(9);
+  });
+
+  it.each(['blue', 'dark', 'dmono', 'white'] as const)('can be seen on the %s globe, over land and sea', (name) => {
+    for (const { id, key, colour } of drawn) {
+      const { map, layers, dress } = plainMap();
+      dress(name);
+      add(map, id, colour === undefined ? { 'line-width': 1 } : { [key]: colour });
+      const shown = (layers.get(id)?.[key] ?? '#000000') as string;
+      expect(Math.min(contrastOf(shown, LOOKS[name].land), contrastOf(shown, LOOKS[name].sea)), `${id} ${shown}`).toBeGreaterThan(4.5);
+    }
+  });
+
+  it('go with the next look on the map that runs, and stay as the page wrote them where it wears none', () => {
+    const { map, layers, dress } = plainMap(), { wear } = dress('blue');
+    add(map, 'network-mesh-core', { 'line-width': 1 });
+    wear(worn('white'));
+    expect(layers.get('network-mesh-core')).toEqual({ 'line-width': 1, 'line-color': LOOKS.white.ink });
+    const bare = plainMap();
+    bare.dress();
+    add(bare.map, 'network-mesh-core', { 'line-width': 1 });
+    expect(bare.layers.get('network-mesh-core')).toEqual({ 'line-width': 1 });
   });
 });
 

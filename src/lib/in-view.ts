@@ -87,6 +87,19 @@ function keysOf(id: string): readonly string[] {
   return generic ? (generic.probe ? [] : [generic.paint.dataKey]) : Object.hasOwn(BY_HAND, id) ? BY_HAND[id] : [];
 }
 
+/** Whether the page can say how many of a layer stand in view. The others have no one spot, or move on. */
+export const isCounted = (id: string): boolean => keysOf(id).length > 0;
+/** A layer that shows the answer to a question of his, and nothing without one. */
+export const isQuestion = (id: string): boolean => genericLayers(OSIRIS_LAYERS).some(row => row.id === id && row.probe);
+
+/** Where the drawn rows of these layers stand on the earth. */
+export const spotsOf = (ids: readonly string[], data: Record<string, unknown>): { lat: number; lng: number }[] =>
+  ids.flatMap(keysOf).flatMap(key => (Array.isArray(data[key]) ? data[key] as ({ lat?: unknown; lng?: unknown } | null)[] : []))
+    .flatMap(row => (isNumber(row?.lat) && isNumber(row?.lng) ? [{ lat: row.lat, lng: row.lng }] : []));
+
+/** Its rows come bit by bit, and more of them may still come. */
+export const isHalfHere = (id: string, camerasAreIn: boolean): boolean => BIT_BY_BIT[id] === true && !(camerasAreIn && id !== 'malware');
+
 /** How many drawn rows of each layer that is on stand in the box; with no box, on the whole earth. And the layers that are still on their way. */
 export function rowsInView(active: Record<string, boolean>, data: Record<string, unknown>, zoom: number, box: Box | null, camerasAreIn: boolean): Pick<InView, 'rows' | 'coming'> {
   const rows: Record<string, number> = {}, coming: string[] = [];
@@ -96,7 +109,7 @@ export function rowsInView(active: Record<string, boolean>, data: Record<string,
     const come = keys.map(key => data[key]).filter((some): some is unknown[] => Array.isArray(some));
     const oneOf = zoom >= EACH_PLANE_FROM ? 1 : ONE_OF[id] ?? 1;
     const count = come.flat().filter((row, i) => i % oneOf === 0 && (box === null || inside(row as { lat?: unknown; lng?: unknown }, box))).length;
-    if (come.length > 0 && (count > 0 || !BIT_BY_BIT[id] || (camerasAreIn && id !== 'malware'))) rows[id] = count;
+    if (come.length > 0 && (count > 0 || !isHalfHere(id, camerasAreIn))) rows[id] = count;
     else coming.push(id);
   }
   return { rows, coming };

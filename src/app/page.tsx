@@ -11,6 +11,8 @@ import { type Bbox } from '@/lib/earth/places';
 import { DEFAULT_ACTIVE_LAYERS, genericLayers } from '@/lib/layers-catalog';
 import { buildPaneReport } from '@/lib/pane-state';
 import { inViewNow } from '@/lib/in-view';
+import { Asked, PATIENCE_MS, wholeEarth, type Camera } from '@/lib/go-see';
+import { mountainsOf } from '@/lib/high-ground';
 import {
   EMPTY_PARAMS, hasScope, paramsKey, paramsQuery, type LayerParams, type ProbeSourceStatus,
 } from '@/lib/probe/params';
@@ -148,7 +150,7 @@ export default function Dashboard() {
 
   const [backendStatus, setBackendStatus] = useState<'connecting' | 'connected' | 'error'>('connecting');
   const [mapView, setMapView] = useState({ zoom: 1.8, latitude: 20 });
-  const [flyToLocation, setFlyToLocation] = useState<{ lat: number; lng: number; zoom?: number; ts: number } | null>(null);
+  const [flyToLocation, setFlyToLocation] = useState<{ lat: number; lng: number; zoom?: number; pitch?: number; ts: number } | null>(null);
   /* A box, not a point. `ts` for the same reason flyToLocation carries one:
      asking for the SAME frame twice must move the camera twice, and without a
      changing field the effect below would see an identical object and skip. */
@@ -484,6 +486,8 @@ export default function Dashboard() {
   const camerasSettled = useRef(false);
   /* When the door took its last order. Whoever sent it asks at once what stands in view, so the report behind an order waits only for the rest of that order. */
   const orderedAt = useRef(0);
+  /* The thing that the door's last order asked to see, until its camera is settled (lib/go-see.ts). */
+  const asked = useRef(new Asked());
 
   /* The globe is ready for the parent's verbs once the map has settled, not
      when the door is installed (Dec 3 ride, G1 on a fresh page): the parent
@@ -523,6 +527,9 @@ export default function Dashboard() {
             if (answer) setPictureAsk({ answer });
             break;
           case 'set_layers':
+            asked.current.layers(command.on, Date.now());
+            // Rows that come bit by bit are looked at once more when they have had their time.
+            setTimeout(() => setReportNonce(n => n + 1), PATIENCE_MS);
             setActiveLayers(prev => {
               const next = { ...prev };
               for (const id of command.on) (next as Record<string, boolean>)[id] = true;
@@ -531,9 +538,11 @@ export default function Dashboard() {
             });
             break;
           case 'fly_to':
+            asked.current.camera();
             setFlyToLocation({ lat: command.lat, lng: command.lng, zoom: command.zoom, ts: Date.now() });
             break;
           case 'fit_bounds':
+            asked.current.camera(command.bbox);
             setFitBounds({ bbox: command.bbox, padding: command.padding, maxZoom: command.maxZoom, ts: Date.now() });
             break;
           case 'set_basemap':
@@ -614,6 +623,7 @@ export default function Dashboard() {
               | { lat?: number; lng?: number }
               | undefined;
             if (!camera) return;
+            asked.current.camera();
             setActiveCamera({ ...camera, type: 'cctv' });
             /* Clicking a camera on the map also flies to it (OsirisMap.tsx:973),
                so the verb does too rather than inventing a second behaviour. */
@@ -1175,6 +1185,26 @@ export default function Dashboard() {
      still draw. */
   useEffect(() => {
     const report = setTimeout(() => {
+      const camera = mapCenter ? { lat: mapCenter.lat, lng: mapCenter.lng, zoom: mapView.zoom, ...(mapCenter.bounds ? { bounds: mapCenter.bounds } : {}) } : null;
+      const held = { active: activeLayers, data: dataRef.current ?? {}, camerasAreIn: camerasSettled.current, now: Date.now() };
+      /* Counted for the place that the last order goes to while its camera is
+         still under way: whoever asked must not wait out the flight to hear
+         that nothing of his layer stands there. */
+      const inView = inViewNow({
+        ...held, camera, size: { width: window.innerWidth, height: window.innerHeight },
+        order: (fitBounds?.ts ?? 0) > (flyToLocation?.ts ?? 0) ? fitBounds : flyToLocation,
+      });
+      const to = asked.current.next({ ...held, inView });
+      if (to !== null && inView !== null) {
+        const { turn } = asked.current, goes = (at: Camera) => setFlyToLocation({ ...at, ts: Date.now() });
+        // What stands on the whole earth is told by the report behind this one.
+        if (to !== 'heights' && 'zoom' in to) return goes(to);
+        void mountainsOf(to === 'heights' ? inView : to).then(at => {
+          if (asked.current.turn !== turn) return;
+          if (at !== null) goes(at);
+          else if (to === 'heights') goes(wholeEarth(inView));
+        });
+      }
       const counts: Record<string, number> = {};
       for (const row of genericLayers()) {
         const rows = dataRef.current?.[row.paint.dataKey];
@@ -1196,12 +1226,7 @@ export default function Dashboard() {
              (onViewStateChange), so both are settled values rather than
              per-drag-frame ones. Null until it has settled once, which is
              honest: before that there is no position. */
-          camera: mapCenter
-            ? {
-                lat: mapCenter.lat, lng: mapCenter.lng, zoom: mapView.zoom,
-                ...(mapCenter.bounds ? { bounds: mapCenter.bounds } : {}),
-              }
-            : null,
+          camera,
           chrome: {
             chromeVisible, showMarkets, showAlerts, showSpaceCam, showScmPanel,
             showIntel, showDrawing, showDesktopSearch, showDirections,
@@ -1211,15 +1236,7 @@ export default function Dashboard() {
             projection: mapProjection, basemap: mapStyle, theme: osirisTheme,
             terrainFocus, terrainStatus,
             look: look.worn ? { name: look.worn.name, ...(look.worn.colour ? { colour: look.worn.colour } : {}) } : null,
-            /* Counted for the place that the last order goes to while its camera is
-               still under way: whoever asked must not wait out the flight to hear
-               that nothing of his layer stands there. */
-            inView: inViewNow({
-              active: activeLayers, data: dataRef.current ?? {}, camerasAreIn: camerasSettled.current,
-              order: (fitBounds?.ts ?? 0) > (flyToLocation?.ts ?? 0) ? fitBounds : flyToLocation,
-              camera: mapCenter ? { lat: mapCenter.lat, lng: mapCenter.lng, zoom: mapView.zoom, ...(mapCenter.bounds ? { bounds: mapCenter.bounds } : {}) } : null,
-              size: { width: window.innerWidth, height: window.innerHeight }, now: Date.now(),
-            }),
+            inView,
           },
           shapes: {
             drawn: [
@@ -1496,7 +1513,7 @@ export default function Dashboard() {
               : liveLocation
           }
           followUser={followUser}
-          onFollowInterrupt={() => setFollowUser(false)}
+          onFollowInterrupt={() => { asked.current.camera(); setFollowUser(false); }}
           navigating={Boolean(navSession)}
           drawMode={drawMode}
           onDrawProgress={setDrawProgress}

@@ -93,10 +93,14 @@ export function createTerrainTileLoader(maxBytes = MAX_BYTES) {
   };
 }
 
+let shared: ReturnType<typeof createTerrainTileLoader> | undefined;
+/** One loader for all who read the land's height on this page, so that no tile is loaded twice. */
+export const terrainTiles = () => (shared ??= createTerrainTileLoader());
+
 let installed = false;
 export function installTerrainTileProtocol(addProtocol: (name: string, handler: AddProtocolAction) => void) {
   if (installed) return;
-  const load = createTerrainTileLoader();
+  const load = terrainTiles();
   addProtocol('osiris-dem', async (request, controller) => ({
     data: await load(request.url, controller.signal), cacheControl: 'max-age=86400',
   }));
