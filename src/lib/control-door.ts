@@ -52,7 +52,7 @@
 
 import { LINE_REACH, lngLatProblems } from './geo';
 import { minPoints, type DrawMode } from './draw';
-import { LOOKS, isGround, isLookName, type LookName } from './look';
+import { LOOKS, isGround, isLookName, ownRow, type LookName, type OwnRow } from './look';
 import { bboxProblems, type Bbox } from './earth/places';
 
 /** URL query flag that arms the door. Absent -> no listener is ever installed. */
@@ -99,6 +99,10 @@ export const LAYER_REQUIREMENTS: Readonly<Record<string, string>> = {
  * with the data cost exactly that on the rig: every brain command silently
  * turned the night shading off, and no command ever turned it back, so the
  * setting looked broken rather than overridden.
+ *
+ * WITHOUT MENUS the three are swept like the rest: there no toggle of the panel
+ * puts them on, each came by a word of the person like every other layer, and
+ * "take everything off" means the mountains too.
  *
  * They remain fully controllable — `on` and `off` name them like any other
  * layer, and the panel's own toggles are untouched. What changed is that a
@@ -232,7 +236,7 @@ export type Command =
   | { verb: 'set_projection'; projection: Projection; clearTerrain: boolean }
   | { verb: 'set_basemap'; style: Basemap }
   /** `ground` is the colour of the page round the globe; absent, the look's own. */
-  | { verb: 'set_look'; look: LookName; ground?: string }
+  | { verb: 'set_look'; look: LookName; ground?: string; colours?: OwnRow; colour?: string }
   | { verb: 'set_chrome'; visible: boolean }
   | { verb: 'open_camera'; cameraId: string }
   /**
@@ -586,7 +590,7 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
            layer, and the ack reports the ids that actually moved rather than
            the shorthand that was typed — which is what "what changed" means. */
         const off = ctx.knownLayerIds.filter(
-          (layerId) => !wanted.includes(layerId) && !VIEW_LAYERS.includes(layerId),
+          (layerId) => !wanted.includes(layerId) && (ctx.menusOff === true || !VIEW_LAYERS.includes(layerId)),
         );
         return {
           outcome: 'apply',
@@ -761,8 +765,13 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
          would take the layers, the pins and the shapes with it.
 
          'hologram' is refused like any other word: it is a page of its own,
-         opened from the address, and not a look of the app. */
-      const { look, ground } = message;
+         opened from the address, and not a look of the app.
+
+         `colours` is a row that the table does not hold: his own colour, made
+         into the eight of a row by the app. All eight or none, so that no half
+         of the old look is left on the globe. `colour` beside them is the one
+         they were made of, where the globe alone wears it. */
+      const { look, ground, colour } = message;
       if (!isLookName(look)) {
         return {
           outcome: 'refuse',
@@ -777,7 +786,19 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
           deliverAck: true,
         };
       }
-      const worn = { look, ...(ground === undefined ? {} : { ground }) };
+      const colours = message.colours === undefined ? undefined : ownRow(message.colours);
+      if (colours === null) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_look', 'colours are the eight of a row, each written #rrggbb: sea, land, border, coast, rim, dot, ground and ink'),
+          deliverAck: true,
+        };
+      }
+      const worn = {
+        look,
+        ...(ground === undefined ? {} : { ground }),
+        ...(colours === undefined ? {} : { colours, ...(isGround(colour) ? { colour } : {}) }),
+      };
       return {
         outcome: 'apply',
         command: { verb: name, ...worn },

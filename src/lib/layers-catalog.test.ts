@@ -6,6 +6,7 @@ import {
   OSIRIS_LAYERS,
   PAINT_EXEMPT,
   catalogRowProblems,
+  creditsOn,
   genericLayers,
   genericPaintProblems,
   osirisLayer,
@@ -203,6 +204,13 @@ describe('every live layer is either drawn generically or says why not', () => {
     expect(row?.appRoute).toBe('/api/power-plants');
     expect(row?.paint?.dataKey).toBe('power_plants');
     expect(PAINT_EXEMPT.power_plants).toBeUndefined();
+  });
+
+  it('names the credits that its sources ask for while their layers are on, and no other', () => {
+    expect(creditsOn({ ...DEFAULT_ACTIVE_LAYERS, power_plants: true, terrain_elevation: true, flights: true })).toEqual(['Power plants: WRI, CC BY 4.0', 'Terrain: Tilezen Joerd']);
+    expect(creditsOn({ ...DEFAULT_ACTIVE_LAYERS, flights: true })).toEqual([]);
+    // The credit and the licence that asks for it say the same thing.
+    expect(osirisLayer('power_plants')!.licence).toContain('CC BY 4.0');
   });
 
   it('gives every exemption a reason, not a bare marker', () => {

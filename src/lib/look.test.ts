@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { validateStyleMin } from '@maplibre/maplibre-gl-style-spec';
-import { EARLY_LOOK, LOOKS, lookFromAddress, menusOff } from './look';
+import { EARLY_LOOK, LOOKS, contrast, inkOnGround, lookFromAddress, menusOff, onLight, ownRow, seenOn, wearing } from './look';
+import { OWN_ROWS } from './own-rows.fixture';
 
 /**
  * The look is read from the page address. With no look the globe is exactly
@@ -109,6 +110,53 @@ describe('the table of the looks', () => {
       expect(lookFromAddress(search).worn, search).toBeUndefined();
     }
     expect(lookFromAddress('?look=hologram').worn).toBeUndefined();
+  });
+});
+
+describe('his own colour, a row that the table does not hold', () => {
+  const { coral, navy } = OWN_ROWS;
+
+  it('is worn as it is given, by the family that it names, on the ground that the app sends', () => {
+    const { worn, pageStyle, sky } = wearing('white', '#ff7f50', coral.globe);
+    expect(worn).toMatchObject({ ...coral.globe, name: 'white', own: true });
+    expect([pageStyle, sky]).toEqual([{ background: '#ff7f50' }, { 'sky-color': '#ff7f50', 'horizon-color': '#ff7f50', 'fog-color': '#ff7f50', 'atmosphere-blend': 0 }]);
+    expect(wearing('dark', undefined, navy.globe).worn).toMatchObject({ ...navy.globe, name: 'dark' });
+    expect(wearing('white').worn).toEqual({ ...LOOKS.white, name: 'white' });
+    expect(wearing('wpaper', undefined, coral.globe).worn?.paper).toBeUndefined(); // no pencil in a colour of his own
+  });
+
+  it('knows the one colour that it was made of where the globe alone wears it, and a look of the table knows none', () => {
+    expect(wearing('white', '#000000', coral.globe, '#ff7f50').worn).toMatchObject({ ...coral.globe, ground: '#000000', colour: '#ff7f50' });
+    expect(wearing('white', '#000000', undefined, '#ff7f50').worn).toEqual({ ...LOOKS.white, name: 'white', ground: '#000000' });
+  });
+
+  it('what is written beside the globe can be read on every ground: the look\'s own ink, or the other family\'s', () => {
+    const rows = [...Object.values(LOOKS), ...Object.values(OWN_ROWS).map(({ globe }) => globe)];
+    for (const row of rows) for (const ground of ['#000000', '#ffffff', '#1b1917', '#f9f5ee', '#8c8c8c', row.ground]) {
+      const ink = inkOnGround({ ink: row.ink, ground });
+      expect(contrast(ink, ground), `${ink} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+      if (contrast(row.ink, ground) >= 4.5) expect(ink).toBe(row.ink);
+    }
+  });
+
+  it('starts in it when the address writes the eight, and in the table\'s row when it writes anything else', () => {
+    const colours = Object.values(coral.globe).map((c) => c.slice(1)).join('-');
+    expect(lookFromAddress(`?look=white&ground=%23ff7f50&colours=${colours}`).worn).toEqual(wearing('white', '#ff7f50', coral.globe).worn);
+    for (const wrong of ['', 'ff7f50', colours.slice(7), `${colours}-ffffff`, colours.replace('ff', 'gg')]) expect(lookFromAddress(`?look=white&colours=${wrong}`).worn, wrong).toEqual(wearing('white').worn);
+  });
+
+  it('takes eight colours or none', () => {
+    expect(ownRow({ ...coral.globe, more: 1 })).toEqual(coral.globe);
+    for (const wrong of [null, undefined, 'coral', [], { ...coral.globe, ink: 'black' }, { ...coral.globe, sea: undefined }]) expect(ownRow(wrong)).toBeNull();
+  });
+
+  it('a data colour that can be seen on it stays, and one that cannot goes darker or paler in its own hue', () => {
+    expect(seenOn('#0B3D2E', coral.globe, true)).toBe('#0B3D2E');
+    for (const [name, { light, globe }] of Object.entries(OWN_ROWS)) for (const colour of ['#ffd700', '#00E5FF', '#ffffff', '#d32f2f', '#39ff14']) {
+      const shown = seenOn(colour, globe, light);
+      expect(Math.min(contrast(shown, globe.sea), contrast(shown, globe.land)), `${colour} on ${name}`).toBeGreaterThanOrEqual(3);
+    }
+    expect([onLight('white'), onLight('wpaper'), onLight('dark'), onLight('blue')]).toEqual([true, true, false, false]);
   });
 });
 

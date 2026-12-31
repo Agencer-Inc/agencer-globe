@@ -10,6 +10,7 @@ import { announceDoorReady, installControlDoor, parseAllowedOrigins, type Answer
 import { type Bbox } from '@/lib/earth/places';
 import { DEFAULT_ACTIVE_LAYERS, genericLayers } from '@/lib/layers-catalog';
 import { buildPaneReport } from '@/lib/pane-state';
+import { inViewNow } from '@/lib/in-view';
 import {
   EMPTY_PARAMS, hasScope, paramsKey, paramsQuery, type LayerParams, type ProbeSourceStatus,
 } from '@/lib/probe/params';
@@ -481,6 +482,8 @@ export default function Dashboard() {
   /* Set once the camera catalogue stops growing. Until then a missing id means
      "not here yet", not "does not exist". */
   const camerasSettled = useRef(false);
+  /* When the door took its last order. Whoever sent it asks at once what stands in view, so the report behind an order waits only for the rest of that order. */
+  const orderedAt = useRef(0);
 
   /* The globe is ready for the parent's verbs once the map has settled, not
      when the door is installed (Dec 3 ride, G1 on a fresh page): the parent
@@ -514,6 +517,7 @@ export default function Dashboard() {
         };
       },
       apply: (command: ControlCommand, answer?: Answer) => {
+        orderedAt.current = Date.now();
         switch (command.verb) {
           case 'picture':
             if (answer) setPictureAsk({ answer });
@@ -538,7 +542,7 @@ export default function Dashboard() {
             setMapStyle(command.style);
             break;
           case 'set_look':
-            setLook(wearing(command.look, command.ground));
+            setLook(wearing(command.look, command.ground, command.colours, command.colour));
             break;
           case 'set_chrome':
             setChromeVisible(command.visible);
@@ -898,7 +902,7 @@ export default function Dashboard() {
     setDataVersion(v => v + 1);
   }, [flattenProbeRows]);
   useEffect(() => {
-    if (!activeLayers.cctv) return;
+    if (!activeLayers.cctv && !activeLayers.cctv_previews) return;
     return loadCameraCatalog(cameras => {
       dataRef.current = {
         ...dataRef.current,
@@ -913,7 +917,7 @@ export default function Dashboard() {
        contents alone, so without this the door calls a camera from a region
        that has not arrived yet unknown. */
     () => { camerasSettled.current = true; });
-  }, [activeLayers.cctv]);
+  }, [activeLayers.cctv, activeLayers.cctv_previews]);
 
   useEffect(() => {
 
@@ -1099,7 +1103,7 @@ export default function Dashboard() {
     }
 
     // Submarine Cables
-    if (activeLayers.cables && !layerFetchedRef.current.has('cables')) {
+    if ((activeLayers.cables || activeLayers.sdk_sea) && !layerFetchedRef.current.has('cables')) {
       (async () => {
         try {
           const ts = Date.now();
@@ -1206,6 +1210,16 @@ export default function Dashboard() {
           view: {
             projection: mapProjection, basemap: mapStyle, theme: osirisTheme,
             terrainFocus, terrainStatus,
+            look: look.worn ? { name: look.worn.name, ...(look.worn.colour ? { colour: look.worn.colour } : {}) } : null,
+            /* Counted for the place that the last order goes to while its camera is
+               still under way: whoever asked must not wait out the flight to hear
+               that nothing of his layer stands there. */
+            inView: inViewNow({
+              active: activeLayers, data: dataRef.current ?? {}, camerasAreIn: camerasSettled.current,
+              order: (fitBounds?.ts ?? 0) > (flyToLocation?.ts ?? 0) ? fitBounds : flyToLocation,
+              camera: mapCenter ? { lat: mapCenter.lat, lng: mapCenter.lng, zoom: mapView.zoom, ...(mapCenter.bounds ? { bounds: mapCenter.bounds } : {}) } : null,
+              size: { width: window.innerWidth, height: window.innerHeight }, now: Date.now(),
+            }),
           },
           shapes: {
             drawn: [
@@ -1224,7 +1238,7 @@ export default function Dashboard() {
         })),
         keepalive: true,
       }).catch(() => { /* reporting is a courtesy; drawing is the job */ });
-    }, 400);
+    }, Date.now() - orderedAt.current < 1_000 ? 60 : 400);
 
     return () => clearTimeout(report);
   }, [
@@ -1233,7 +1247,7 @@ export default function Dashboard() {
     showScmPanel, showIntel, showDrawing, showDesktopSearch, showDirections,
     showRemote, showArcGIS, mobilePanel, isFullscreen, mapProjection, mapStyle,
     osirisTheme, terrainFocus, terrainStatus, drawnPolygons, selectedPolygon,
-    drawMode, activeCamera, reportNonce, selectedFeature,
+    drawMode, activeCamera, reportNonce, selectedFeature, look, flyToLocation, fitBounds,
   ]);
 
   // ── LAYER-AWARE POLLING — only poll data for active layers ──

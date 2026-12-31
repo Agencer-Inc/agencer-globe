@@ -27,6 +27,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { featureFilter } from '@maplibre/maplibre-gl-style-spec';
 import { DEFAULT_ACTIVE_LAYERS } from '@/lib/layers-catalog';
+import { paintIds } from '@/lib/layer-paint';
 import { PROTOCOL, announceDoorReady, installControlDoor, type Answer, type Command } from '@/lib/control-door';
 import { wearing } from '@/lib/look';
 
@@ -295,6 +296,7 @@ const model = vi.hoisted(() => {
     getMaxZoom() { return this.opts.maxZoom ?? 22; }
     getMinPitch() { return 0; }
     getMaxPitch() { return this.opts.maxPitch ?? 60; }
+    getPixelRatio() { return 1; }
     isMoving() { return this.moving > 0; }
     isZooming() { return false; }
     getProjection() { return this.projection; }
@@ -567,7 +569,7 @@ async function mount(search: string): Promise<Mounted> {
     for (const c of pending.splice(0)) {
       if (c.verb === 'fly_to') props = { ...props, flyToLocation: { lat: c.lat, lng: c.lng, zoom: c.zoom, ts: n } };
       if (c.verb === 'set_basemap') props = { ...props, mapStyle: c.style === 'satellite' ? ARCGIS : 'dark' };
-      if (c.verb === 'set_look') props = { ...props, look: wearing(c.look, c.ground) };
+      if (c.verb === 'set_look') props = { ...props, look: wearing(c.look, c.ground, c.colours, c.colour) };
       if (c.verb === 'picture') props = { ...props, pictureAsk: { answer: answers.get(c)! } };
       if (c.verb === 'set_projection') props = { ...props, projection: c.projection === 'mercator' ? 'mercator' : 'globe' };
     }
@@ -1243,5 +1245,125 @@ describe('a page without menus (?menus=none)', () => {
     openPopup(page);
     expect(model.popups.map((p) => p.closeButton)).toEqual([true]);
     expect(page.map.getLayoutProperty('conflict-icons', 'visibility')).toBe('visible');
+  });
+});
+
+describe('a layer that he asks for by its name is drawn', () => {
+  // Every layer was read once on Dec 30 2026. These four were ordered, answered with "ok", and showed nothing: the cables and the pictures never, the mountains and the buildings from no view that he comes to by his words.
+  const NONE = Object.fromEntries(Object.keys(DEFAULT_ACTIVE_LAYERS).map((id) => [id, false]));
+  const CABLE = { type: 'Feature', properties: { name: 'FEA', color: '#97b93c' }, geometry: { type: 'MultiLineString', coordinates: [[[32.5, 29.9], [43.1, 11.6]]] } };
+  const CAMERA = { id: 'cam1', name: 'Tower Bridge', lng: -0.075, lat: 51.505, feed_url: 'http://127.0.0.1:5333/cam1.jpg' };
+  const inSource = async (page: Mounted, id: string) => ((await (page.map.getSource(id) as Spec).getData()) as Spec).features.length as number;
+  const isShown = (page: Mounted, ...ids: string[]) => ids.map((id) => page.map.getLayoutProperty(id, 'visibility'));
+  const pictures = () => [...document.body.querySelectorAll('img')].filter((i) => i.getAttribute('src')?.includes('cam1.jpg'));
+  /** Until the camera stands still: a town's frame, and the way down to its streets behind it. */
+  const flight = () => act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+  /** The model draws nothing, so it can not say what is under a point: the one camera is what the map would find there. */
+  const seesTheCamera = (page: Mounted) => {
+    page.map.zoom = 15;
+    (page.map as Spec).queryRenderedFeatures = ({ layers }: Spec) => (layers.includes('cctv-dots') && page.map.getLayoutProperty('cctv-dots', 'visibility') === 'visible'
+      ? [{ properties: { id: CAMERA.id, name: CAMERA.name, feed_url: CAMERA.feed_url }, geometry: { type: 'Point', coordinates: [CAMERA.lng, CAMERA.lat] } }] : []);
+  };
+
+  it('the undersea cables, under their own name', async () => {
+    const page = await mount('?control=1&tiles=local&menus=none');
+    await page.rerender({ data: { submarine_cables: [CABLE] }, activeLayers: { ...NONE, cables: true } });
+    expect(await inSource(page, 'sdk-links')).toBe(1);
+    expect(isShown(page, 'sdk-sea')).toEqual(['visible']);
+    await page.rerender({ activeLayers: NONE });
+    expect(await inSource(page, 'sdk-links')).toBe(0);
+    expect(isShown(page, 'sdk-sea')).toEqual(['none']);
+  });
+
+  it('the pictures of the street cameras, with their cameras, and with no button on a page without menus', async () => {
+    const page = await mount('?control=1&tiles=local&menus=none&look=white');
+    seesTheCamera(page);
+    await page.rerender({ data: { cameras: [CAMERA] }, activeLayers: { ...NONE, cctv_previews: true } });
+    expect(await inSource(page, 'cctv')).toBe(1);
+    expect(isShown(page, 'cctv-dots', 'cctv-label')).toEqual(['visible', 'visible']);
+    await act(async () => { page.map.fire('idle', {}); });
+    expect(pictures()).toHaveLength(1);
+    expect(document.body.querySelectorAll('button')).toHaveLength(0);
+    // It wears the look of the page, and it stands on what the page without menus keeps (globals.css).
+    const name = document.body.querySelector('figcaption') as HTMLElement;
+    expect([name.textContent, name.style.background.toUpperCase()]).toEqual(['Tower Bridge', wearing('white').worn!.ground.toUpperCase()]);
+    expect(name.closest('[data-chrome-keep]')).not.toBeNull();
+    await page.rerender({ activeLayers: NONE });
+    expect(pictures()).toHaveLength(0);
+  });
+
+  it('the pictures over a whole land, too, where the page with its menus waits for a street', async () => {
+    for (const [menus, wanted] of [['&menus=none', 1], ['', 0]] as const) {
+      const page = await mount(`?control=1&tiles=local${menus}`);
+      seesTheCamera(page);
+      page.map.zoom = 4;
+      await page.rerender({ data: { cameras: [CAMERA] }, activeLayers: { ...NONE, cctv: true, cctv_previews: true } });
+      await act(async () => { page.map.fire('idle', {}); });
+      expect(pictures(), menus).toHaveLength(wanted);
+    }
+  });
+
+  it('the mountains, on the whole earth, with the credit of their heights', async () => {
+    const page = await mount('?control=1&tiles=local&menus=none&look=blue');
+    expect(page.map.getSource('bm-relief-dem')).toBeUndefined();
+    await page.rerender({ activeLayers: { ...NONE, terrain_elevation: true }, terrainEnabled: true });
+    expect(page.map.getZoom()).toBeLessThan(10);
+    expect(isShown(page, 'bm-relief')).toEqual(['visible']);
+    expect(document.body.textContent).toContain('Tilezen Joerd');
+    await page.rerender({ activeLayers: NONE, terrainEnabled: false });
+    expect(isShown(page, 'bm-relief')).toEqual(['none']);
+    expect(document.body.textContent).not.toContain('Tilezen Joerd');
+  });
+
+  it('the power plants, by what each burns, with the credit that their publisher asks for', async () => {
+    const page = await mount('?control=1&tiles=local&menus=none&look=blue');
+    const data = { power_plants: [{ id: 'WRI1000001', name: 'Belchatow', lat: 51.266, lng: 19.33, fuel: 'coal', capacityMw: 5298, country: 'Poland' }] };
+    const { source, circle } = paintIds('power_plants');
+    await page.rerender({ data, activeLayers: { ...NONE, power_plants: true } });
+    expect([await inSource(page, source), ...isShown(page, circle)]).toEqual([1, 'visible']);
+    expect(document.body.textContent).toContain('Power plants: WRI, CC BY 4.0');
+    await page.rerender({ activeLayers: NONE });
+    expect(document.body.textContent).not.toContain('WRI');
+  });
+
+  it('the planes: one of ten from far away, and each of them near by', async () => {
+    const page = await mount('?control=1&tiles=local&menus=none');
+    const planes = (n: number) => Array.from({ length: n }, (_, i) => ({ lng: i / 100, lat: 51, callsign: `T${i}` }));
+    await page.rerender({ data: { commercial_flights: planes(25), private_jets: planes(4), military_flights: planes(3) }, activeLayers: { ...NONE, flights: true, jets: true, military: true } });
+    const drawn = async (source: string, zoom: number) => {
+      const layer = page.map.getStyle().layers.find((l: Spec) => l.source === source), kept = featureFilter(layer.filter, 'planes').filter;
+      return ((await (page.map.getSource(source) as Spec).getData()) as Spec).features.filter((f: Spec) => kept({ zoom }, f as never)).length;
+    };
+    expect([await drawn('flights', 2), await drawn('jets', 2), await drawn('military', 2)]).toEqual([3, 2, 3]);
+    expect([await drawn('flights', 5), await drawn('jets', 5), await drawn('military', 5)]).toEqual([25, 4, 3]);
+  });
+
+  it('the buildings: the camera goes down to the streets of the town that he named, and it stays over a whole land', async () => {
+    const page = await mount('?control=1&menus=none&look=blue');
+    page.map.zoom = 4;
+    await page.rerender({ activeLayers: { ...NONE, terrain_3d: true } });
+    await flight();
+    expect(page.map.getZoom()).toBe(4);
+    // The brain sends the layer first and the town's frame behind it.
+    page.map.zoom = 11;
+    await page.rerender({ fitBounds: { bbox: [-0.5, 51.3, 0.3, 51.7], padding: 40, maxZoom: 14, ts: 1 } });
+    await flight();
+    expect(page.map.getZoom()).toBeGreaterThan(15.5);
+    expect(page.map.getPitch()).toBeGreaterThan(40);
+    await page.rerender({ activeLayers: NONE });
+    await flight();
+    expect(page.map.getPitch()).toBe(0);
+  });
+
+  it('with its menus the page is as it was: the switch of the pictures alone shows neither them nor a camera', async () => {
+    const page = await mount('?control=1&tiles=local');
+    seesTheCamera(page);
+    await page.rerender({ data: { cameras: [CAMERA] }, activeLayers: { ...NONE, cctv_previews: true } });
+    await act(async () => { page.map.fire('idle', {}); });
+    expect([isShown(page, 'cctv-dots')[0], pictures().length]).toEqual(['none', 0]);
+    await page.rerender({ activeLayers: { ...NONE, cctv: true, cctv_previews: true } });
+    await act(async () => { page.map.fire('idle', {}); });
+    expect(pictures()).toHaveLength(1);
+    expect(document.body.querySelectorAll('figcaption')).toHaveLength(0);
   });
 });

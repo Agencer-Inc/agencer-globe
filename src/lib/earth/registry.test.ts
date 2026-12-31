@@ -11,10 +11,9 @@ afterEach(() => vi.unstubAllGlobals());
  * The power plant fetcher, driven through its real registry row so the test
  * exercises the wiring and not a copy of it.
  *
- * NOTE FOR ANYONE READING THIS LAYER'S DATA: its licence has not been read.
- * The catalogue row says so in its own licence field and the query door carries
- * that sentence onto every answer. This pins the SHAPE of what the fetcher
- * produces, and says nothing about whether the data may be used.
+ * NOTE FOR ANYONE READING THIS LAYER'S DATA: it stands under CC BY 4.0. The
+ * catalogue row says so in its own licence field and the query door carries that
+ * sentence onto every answer. This pins the SHAPE of what the fetcher produces.
  */
 describe('the power plant fetcher', () => {
   const PLANT = {

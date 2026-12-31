@@ -16,13 +16,16 @@ import LiveNewsPreviews, { type PreviewFeed } from '@/components/LiveNewsPreview
 import { attachTerrain, type TerrainStatus } from '@/lib/map-terrain';
 
 import { applyMapProjection } from '@/lib/map-projection';
-import { lookFromAddress, menusOff, mix, type Look } from '@/lib/look';
+import { inkOnGround, lookFromAddress, menusOff, mix, type Look } from '@/lib/look';
 import { routeTileRequest, tileProxyEnabled } from '@/lib/tile-request';
 import { basemapNetwork, basemapSource, basemapStyle, handOverToCarto, wearBasemap } from '@/lib/basemap';
+import { showRelief } from '@/lib/relief';
+import { BUILDINGS_FROM, buildingColour, closeEnough } from '@/lib/buildings';
 import { createGlobeEdge } from '@/lib/globe-edge';
 import { pictureOf } from '@/lib/map-picture';
 import { dataInk, dressData, dressPopup } from '@/lib/data-ink';
-import { genericLayers, popupLayers, popupLayerIds } from '@/lib/layers-catalog';
+import { creditsOn, genericLayers, popupLayers, popupLayerIds } from '@/lib/layers-catalog';
+import { EACH_PLANE_FROM, ONE_OF } from '@/lib/in-view';
 import {
   paintIds, paintLayerIds, circlePaint, labelLayout, labelPaint, rowsToFeatureCollection,
 } from '@/lib/layer-paint';
@@ -171,6 +174,8 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
   const dataInkRef = useRef<ReturnType<typeof dressData> | null>(null);
   /** The page's address takes the menus away, and it does not change while the page stands. */
   const noMenus = menusOff(window.location.search);
+  // Without menus a layer is asked for by its name, and the pictures of the cameras are nothing without their cameras.
+  const camerasOn = Boolean(activeLayers.cctv || (noMenus && activeLayers.cctv_previews));
 
   // Do not replay an earlier explicit zoom request after theme/retry remounts.
   const lastTerrainFocus = useRef(terrainFocus);
@@ -772,7 +777,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
         { id: 'fl-military', src: 'military', icon: 'plane-red' },
       ];
       flightLayers.forEach(l => {
-        map.addLayer({ id: l.id, type: 'symbol', source: l.src, layout: {
+        map.addLayer({ id: l.id, type: 'symbol', source: l.src, filter: ['any', ['>=', ['zoom'], EACH_PLANE_FROM], ['==', ['get', 'nth'], 0]], layout: {
           'icon-image': l.icon, 'icon-size': ['interpolate',['linear'],['zoom'], 1,0.4, 5,0.7, 10,1],
           'icon-rotate': ['get','heading'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true,
         }, paint: { 'icon-opacity': 0.85 }});
@@ -1678,19 +1683,17 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
   // Flight data → GeoJSON (GPU rendered)
   useEffect(() => {
     if (!mapReady) return;
-    const toFeatures = (arr: any[], decimate: number = 1) => {
-      let filtered = arr || [];
-      if (decimate > 1) {
-        filtered = filtered.filter((_, i) => i % decimate === 0);
-      }
-      return filtered.map((f: any) => ({
+    /* Each plane goes in, with its turn (`nth`): the layer's filter draws one of ten from far away, and each one near by.
+       Over one town one of ten was often none, and the sky looked empty (lib/in-view.ts ONE_OF, EACH_PLANE_FROM). */
+    const toFeatures = (arr: any[], oneOf: number = 1) => {
+      return (arr || []).map((f: any, i: number) => ({
         type: 'Feature' as const, geometry: { type: 'Point' as const, coordinates: [f.lng, f.lat] },
-        properties: { callsign: f.callsign, heading: f.heading || 0, alt: f.alt, model: f.model, speed_knots: f.speed_knots, registration: f.registration, icao24: f.icao24 },
+        properties: { nth: i % oneOf, callsign: f.callsign, heading: f.heading || 0, alt: f.alt, model: f.model, speed_knots: f.speed_knots, registration: f.registration, icao24: f.icao24 },
       }));
     };
-    setGeo('flights', activeLayers.flights ? toFeatures(data.commercial_flights, 10) : []);
-    setGeo('private-fl', activeLayers.private ? toFeatures(data.private_flights, 2) : []);
-    setGeo('jets', activeLayers.jets ? toFeatures(data.private_jets, 2) : []);
+    setGeo('flights', activeLayers.flights ? toFeatures(data.commercial_flights, ONE_OF.flights) : []);
+    setGeo('private-fl', activeLayers.private ? toFeatures(data.private_flights, ONE_OF.private) : []);
+    setGeo('jets', activeLayers.jets ? toFeatures(data.private_jets, ONE_OF.jets) : []);
     setGeo('military', activeLayers.military ? toFeatures(data.military_flights) : []);
   }, [mapReady, data.commercial_flights, data.private_flights, data.private_jets, data.military_flights, activeLayers.flights, activeLayers.private, activeLayers.jets, activeLayers.military]);
 
@@ -2061,8 +2064,8 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
 
   useEffect(() => {
     if (!mapReady) return;
-    setGeo('cctv', activeLayers.cctv && data.cameras ? data.cameras.map((c: any) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [c.lng, c.lat] }, properties: { id: c.id, name: c.name, city: c.city, country: c.country, source: c.source, feed_url: c.feed_url, stream_url: c.stream_url, stream_type: c.stream_type, external_url: c.external_url } })) : []);
-  }, [mapReady, data.cameras, activeLayers.cctv, setGeo]);
+    setGeo('cctv', camerasOn && data.cameras ? data.cameras.map((c: any) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [c.lng, c.lat] }, properties: { id: c.id, name: c.name, city: c.city, country: c.country, source: c.source, feed_url: c.feed_url, stream_url: c.stream_url, stream_type: c.stream_type, external_url: c.external_url } })) : []);
+  }, [mapReady, data.cameras, camerasOn, setGeo]);
 
   useEffect(() => {
     if (!mapReady) return;
@@ -2102,8 +2105,10 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     if (!mapReady) return;
     setGeo('sdk-entities', []);
 
-    const anySDK = activeLayers.sdk_sea || activeLayers.sdk_air || activeLayers.sdk_naval;
-    if (!anySDK) {
+    // The cables are a layer of their own name. They were drawn for `sdk_sea` alone, while only `cables` brought their
+    // data: each of the two by itself showed an empty globe.
+    const cablesOn = Boolean(activeLayers.cables || activeLayers.sdk_sea);
+    if (!cablesOn) {
       setGeo('sdk-links', []);
       return;
     }
@@ -2111,7 +2116,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     const links: any[] = [];
 
     // ── SEA DOMAIN: Real submarine cable data (1-for-1 Match) ──
-    if (activeLayers.sdk_sea && data.submarine_cables) {
+    if (data.submarine_cables) {
       const ignoredColors = new Set(['#9BB5CC', '#A0B8CD', '#8EABC2', '#9bb5cc', '#a0b8cd', '#8eabc2']);
       for (const cable of data.submarine_cables) {
         if (!cable.geometry) continue;
@@ -2136,7 +2141,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     }
 
     setGeo('sdk-links', links);
-  }, [mapReady, activeLayers.sdk_sea, activeLayers.sdk_air, activeLayers.sdk_naval, data.submarine_cables, setGeo]);
+  }, [mapReady, activeLayers.cables, activeLayers.sdk_sea, data.submarine_cables, setGeo]);
 
   useEffect(() => {
     if (!mapReady) return;
@@ -2230,7 +2235,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     setVis(['fl-private'], activeLayers.private);
     setVis(['fl-jets'], activeLayers.jets);
     setVis(['fl-military'], activeLayers.military);
-    setVis(['cctv-glow','cctv-dots','cctv-label'], activeLayers.cctv);
+    setVis(['cctv-glow','cctv-dots','cctv-label'], camerasOn);
     setVis(['fires-heat'], activeLayers.fires);
     setVis(['weather-glow','weather-dots','weather-label'], activeLayers.weather);
     setVis(['infra-glow','infra-dots','infra-label'], activeLayers.infrastructure);
@@ -2243,7 +2248,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
 
     setVis(['balloon-dots','balloon-label'], activeLayers.balloons);
     setVis(['rad-glow','rad-dots','rad-label'], activeLayers.radiation);
-    setVis(['sdk-sea','sdk-sea-glow','sdk-sea-atmo'], activeLayers.sdk_sea !== false);
+    setVis(['sdk-sea','sdk-sea-glow','sdk-sea-atmo'], Boolean(activeLayers.cables || activeLayers.sdk_sea));
     setVis(['sdk-air','sdk-air-glow','sdk-air-atmo'], activeLayers.sdk_air !== false);
     setVis(['sdk-intel','sdk-intel-glow','sdk-intel-atmo'], activeLayers.sdk_naval !== false);
     // Sweep layers always visible when data is present (controlled by useEffect)
@@ -2410,6 +2415,14 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     };
   }, [mapReady, terrainEnabled, terrainRetry, onTerrainStatusChange]);
 
+  // The same mountains from far away, where the ground is not raised yet: the land's tint by its height (lib/relief.ts).
+  useEffect(() => {
+    if (!mapReady || !mapRef.current) return;
+    const on = !!activeLayers.terrain_elevation;
+    if (on) installTerrainTileProtocol(maplibregl.addProtocol);
+    showRelief(mapRef.current, on, basemapNetwork(window.location.search), look?.worn);
+  }, [mapReady, activeLayers.terrain_elevation, look]);
+
   // A user-requested close-up keeps the current location and avoids a fly-out arc.
   useEffect(() => {
     if (!mapReady || !mapRef.current || !terrainFocus || !terrainEnabled || lastTerrainFocus.current === terrainFocus) return;
@@ -2459,22 +2472,16 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
         // and render heights. No second worldwide vector source is needed.
 
         // ── 3D BUILDING EXTRUSION LAYER ──
-        if (!map.getLayer('osiris-3d-buildings')) {
+        // The packed map, which stands without the net, has no houses in it.
+        if (map.getSource('carto') && !map.getLayer('osiris-3d-buildings')) {
           map.addLayer({
             id: 'osiris-3d-buildings',
             source: 'carto',
             'source-layer': 'building',
             type: 'fill-extrusion',
-            minzoom: 14.5,
+            minzoom: BUILDINGS_FROM,
             paint: {
-              'fill-extrusion-color': [
-                'interpolate', ['linear'], ['get', 'render_height'],
-                0, '#1a1a2e',
-                20, '#16213e',
-                50, '#0f3460',
-                120, '#533483',
-                300, '#e94560',
-              ],
+              'fill-extrusion-color': buildingColour(look?.worn),
               'fill-extrusion-height': [
                 'interpolate', ['linear'], ['zoom'],
                 14.5, 0,
@@ -2494,8 +2501,10 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
           });
         }
 
-        // Pitch the camera to reveal the 3D skyline
-        if (map.getPitch() < 40) {
+        if (map.getLayer('osiris-3d-buildings')) map.setPaintProperty('osiris-3d-buildings', 'fill-extrusion-color', buildingColour(look?.worn));
+
+        // Pitch the camera to reveal the 3D skyline. Without menus the camera goes down to them, below.
+        if (!noMenus && map.getPitch() < 40) {
           map.easeTo({ pitch: 50, duration: 1200 });
         }
 
@@ -2506,7 +2515,30 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     } catch (e) {
       console.warn('[OSIRIS] 3D terrain toggle error:', e);
     }
-  }, [mapReady, activeLayers.terrain_3d]);
+  }, [mapReady, activeLayers.terrain_3d, look, noMenus]);
+
+  // Buildings are drawn from close alone. He asks for them by their name, over a town, and the camera stood as high as the
+  // whole town needs: he saw streets. So it goes down to the middle of that town, once for each order. It stands upright again
+  // when they go off.
+  const lookedDown = useRef(false);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!mapReady || !map || !noMenus) return;
+    if (!activeLayers.terrain_3d) {
+      if (lookedDown.current) map.easeTo({ pitch: 0, duration: 900 });
+      lookedDown.current = false;
+      return;
+    }
+    const goDown = () => {
+      const to = closeEnough(map.getZoom());
+      if (to === undefined) return;
+      lookedDown.current = true;
+      map.easeTo({ zoom: to, pitch: 55, duration: 2600 });
+    };
+    if (!map.isMoving()) { goDown(); return; }
+    map.once('moveend', goDown);
+    return () => { map.off('moveend', goDown); };
+  }, [mapReady, noMenus, activeLayers.terrain_3d, fitBounds, flyToLocation]);
 
   // Satellite / Dark style switching
   useEffect(() => {
@@ -3361,15 +3393,16 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
         <div
           data-chrome-keep
           className="absolute bottom-2 right-3 z-[1] pointer-events-none select-none text-[9px] leading-none"
-          style={{ color: worn ? mix(worn.ink, worn.ground, 0.45) : '#8A8A90' }}
+          style={{ color: worn ? mix(inkOnGround(worn), worn.ground, 0.45) : '#8A8A90' }}
         >
-          {basemapSource(window.location.search, mapStyle !== 'dark')}
+          {[basemapSource(window.location.search, mapStyle !== 'dark'), ...creditsOn(activeLayers)].join(' · ')}
         </div>
       )}
-      {!noMenus && mapReady && mapRef.current && (
+      {mapReady && mapRef.current && (
         <CctvPreviews
           mapRef={mapRef}
-          active={!!activeLayers.cctv && !!activeLayers.cctv_previews}
+          active={camerasOn && !!activeLayers.cctv_previews}
+          plain={noMenus ? { ground: worn?.ground ?? '#0C0D11', ink: worn ? inkOnGround(worn) : '#ECECF0' } : undefined}
           onOpen={(cam: PreviewCamera) => onEntityClick?.({ type: 'cctv', ...cam })}
         />
       )}

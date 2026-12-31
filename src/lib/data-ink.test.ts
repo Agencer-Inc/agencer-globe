@@ -6,6 +6,7 @@ import { dataInk, dressData, dressPopup } from './data-ink';
 import { genericLayers } from './layers-catalog';
 import { circlePaint, labelPaint } from './layer-paint';
 import { LOOKS, mix, wearing, type LookName } from './look';
+import { OWN_ROWS } from './own-rows.fixture';
 import { MAP_DEFAULTS } from './map-palette';
 
 const worn = (name: LookName) => wearing(name).worn!;
@@ -133,6 +134,26 @@ describe('on a light look every data colour can be seen', () => {
     const pale = [...DRAWN[what]].filter((c) => !NO_MARK.includes(c)).map((c) => [c, dataInk(c, worn(name))])
       .filter(([, shown]) => Math.min(contrast(shown, LOOKS[name].sea), contrast(shown, LOOKS[name].land)) < 3);
     expect(pale).toEqual([]);
+  });
+
+  // The app makes a look out of any colour that he names, so there is no table of these: each is reckoned.
+  const own = (name: keyof typeof OWN_ROWS) => wearing(OWN_ROWS[name].light ? 'white' : 'dark', undefined, OWN_ROWS[name].globe).worn!;
+  it.each(Object.keys(OWN_ROWS) as (keyof typeof OWN_ROWS)[])('in a colour of his own: %s', (name) => {
+    const { sea, land } = OWN_ROWS[name].globe;
+    const lost = Object.values(DRAWN).flatMap((set) => [...set]).filter((c) => !NO_MARK.includes(c)).map((c) => [c, dataInk(c, own(name))])
+      .filter(([, shown]) => Math.min(contrast(shown, sea), contrast(shown, land)) < 3);
+    expect(lost).toEqual([]);
+  });
+
+  it('a colour that comes with the row of the data is in the table that the map is given, where it has to give way', () => {
+    // The map looks those up by itself and cannot reckon, so one that the table does not name would stay as it is.
+    const withARow = ['the planes, the cameras and the satellites', 'the satellites\' feed', 'the devices of a sweep', 'the shapes'].flatMap((what) => [...DRAWN[what]]);
+    for (const name of Object.keys(OWN_ROWS) as (keyof typeof OWN_ROWS)[]) {
+      const worn = own(name);
+      expect(withARow.filter((c) => dataInk(c, worn).toLowerCase() !== c && worn.data![c] === undefined), name).toEqual([]);
+    }
+    // A layer's own colour that no table names, long or short, is reckoned as it is drawn.
+    expect([dataInk('#FFF2CC', own('coral')), dataInk('#ffc', own('coral')), dataInk('rgba(0,0,0,0.5)', own('coral')), dataInk('#FFF2CC', worn('white'))].map((c) => c === '#FFF2CC' || c === '#ffc' || c === 'rgba(0,0,0,0.5)')).toEqual([false, false, true, true]);
   });
 
   it('a dark look keeps every one as it is', () => {

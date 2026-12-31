@@ -6,10 +6,9 @@ import { parsePowerPlants, type PowerPlant } from '@/lib/power-plants';
 /**
  * OSIRIS — power stations.
  *
- * THE LICENCE FOR THIS DATA HAS NOT BEEN READ. The catalogue row carries that
- * sentence and the earth query door repeats it verbatim on every answer. This
- * route exists so the layer can be seen working; reading the publisher's terms
- * is 313-24 and it has not happened.
+ * THIS DATA STANDS UNDER CC BY 4.0. The catalogue row carries that sentence and
+ * the earth query door repeats it verbatim on every answer; the globe credits
+ * the publisher while the layer is on (the row's `credit`).
  *
  * THIS ROUTE OWNS THE UPSTREAM (Law 19). It holds the fetch, the parse and the
  * cache, and lib/earth/registry reads THIS rather than opening its own

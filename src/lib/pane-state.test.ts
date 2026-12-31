@@ -14,7 +14,7 @@ const snapshot: PaneSnapshot = {
     showDirections: false, showRemote: false, showArcGIS: false,
     mobilePanel: null, isFullscreen: false,
   },
-  view: { projection: 'globe', basemap: 'dark', theme: 'core', terrainFocus: 0, terrainStatus: 'idle' },
+  view: { projection: 'globe', basemap: 'dark', theme: 'core', terrainFocus: 0, terrainStatus: 'idle', look: { name: 'white', colour: '#ff7f50' }, inView: { lat: 48.86, lng: 2.35, zoom: 10, rows: { earthquakes: 0 } } },
   shapes: { drawn: [{ id: 's1', name: 'test box', kind: 'rectangle' }], selected: 's1', drawMode: null },
   selectedFeature: null,
   activeCamera: null,
@@ -51,7 +51,8 @@ describe('buildPaneReport', () => {
     expect(r.chrome.showScmPanel).toBe(true);
     expect(r.chrome.chromeVisible).toBe(false);
     expect(r.view).toEqual({
-      projection: 'globe', basemap: 'dark', theme: 'core', terrainFocus: 0, terrainStatus: 'idle',
+      projection: 'globe', basemap: 'dark', theme: 'core', terrainFocus: 0, terrainStatus: 'idle', look: { name: 'white', colour: '#ff7f50' },
+      inView: { lat: 48.86, lng: 2.35, zoom: 10, rows: { earthquakes: 0 } },
     });
   });
 

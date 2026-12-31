@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ACTIVE_LAYERS } from './layers-catalog';
 import { LOOKS } from './look';
+import { OWN_ROWS } from './own-rows.fixture';
 import {
   ControlQueue,
   DEFAULT_ALLOWED_ORIGINS,
@@ -902,6 +903,20 @@ describe('set_layers only — the anti-overload scope', () => {
     }
   });
 
+  /* In the app's own window nothing has a menu: each of the three came by a word
+     of the person, so the mountains go with "take everything off", and with the
+     next question too. They stayed on, and he was told that everything is off. */
+  it('sweeps the view layers with the rest where there are no menus', () => {
+    for (const only of [[], ['flights'], ['terrain_elevation']]) {
+      const got = planVerb(msg({ verb: 'set_layers', only }), true, ctx({ menusOff: true }));
+      if (got.outcome !== 'apply' || got.command.verb !== 'set_layers') throw new Error('expected a set');
+      expect(got.command.on).toEqual(only);
+      for (const view of ['day_night', 'terrain_3d', 'terrain_elevation']) {
+        expect(got.command.off.includes(view), `${view} behind only: [${only}]`).toBe(!only.includes(view));
+      }
+    }
+  });
+
   /* Exempt from the SWEEP, never from control. A caller that names one still
      gets it, in both directions. */
   it('still turns a view layer on when only names it', () => {
@@ -1167,6 +1182,29 @@ describe('set_look: the look of the app on the map that runs', () => {
       if (bare.outcome !== 'apply') throw new Error(`expected ${look} to be worn without a ground`);
       expect(bare.command).toEqual({ verb: 'set_look', look });
     }
+  });
+
+  it('takes a colour of his own, all eight of its row or none of them', () => {
+    const { globe } = OWN_ROWS.coral;
+    const got = planVerb(msg({ verb: 'set_look', look: 'white', ground: '#ff7f50', colours: { ...globe, more: 'x' } }), true, ctx());
+    if (got.outcome !== 'apply' || !got.ack.ok) throw new Error('expected coral to be worn');
+    expect(got.command).toEqual({ verb: 'set_look', look: 'white', ground: '#ff7f50', colours: globe });
+    for (const colours of [null, 'coral', { ...globe, ink: 'black' }, { sea: '#ff7f50' }]) {
+      const no = planVerb(msg({ verb: 'set_look', look: 'white', colours }), true, ctx());
+      if (no.outcome !== 'refuse' || no.ack.ok) throw new Error('expected a refusal');
+      expect(no.ack.refused).toBe('invalid_look');
+    }
+  });
+
+  it('keeps the one colour that the eight were made of beside them, and never without them', () => {
+    const { globe } = OWN_ROWS.coral;
+    const worn = (more: Record<string, unknown>) => {
+      const got = planVerb(msg({ verb: 'set_look', look: 'white', ground: '#000000', ...more }), true, ctx());
+      return got.outcome === 'apply' ? got.command : got.outcome;
+    };
+    expect(worn({ colours: globe, colour: '#ff7f50' })).toEqual({ verb: 'set_look', look: 'white', ground: '#000000', colours: globe, colour: '#ff7f50' });
+    expect(worn({ colours: globe, colour: 'coral' })).toEqual({ verb: 'set_look', look: 'white', ground: '#000000', colours: globe });
+    expect(worn({ colour: '#ff7f50' })).toEqual({ verb: 'set_look', look: 'white', ground: '#000000' });
   });
 
   it('refuses by name a look that is not in the table, the hologram too', () => {

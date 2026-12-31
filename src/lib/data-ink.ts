@@ -1,5 +1,5 @@
 import type { Map as MapLibreMap } from 'maplibre-gl';
-import { channels, contrast, mix, toHex, type WornLook } from './look';
+import { channels, contrast, mix, onLight, seenOn, toHex, type WornLook } from './look';
 
 type Paint = Record<string, unknown>;
 type DataMap = Pick<MapLibreMap, 'addLayer' | 'setPaintProperty' | 'getLayer'>;
@@ -13,9 +13,10 @@ const OF_THE_LOOK: Record<string, Record<string, 'dot' | 'land' | 'ink'>> = {
   'cctv-glow': { 'circle-color': 'land' },
 };
 
-/** One data colour as it is drawn in the look worn now; itself on a dark look, and with no look. */
+/** One data colour as it is drawn in the look worn now; itself on a dark look of the table, and with no look. In a colour of his own, one that no table holds is reckoned here. */
 export function dataInk(colour: string, worn: WornLook | undefined): string {
-  return worn?.data?.[colour.toLowerCase()] ?? colour;
+  const known = worn?.data?.[colour.toLowerCase()];
+  return known ?? (worn?.own && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(colour) ? seenOn(colour, worn, onLight(worn.name)) : colour);
 }
 
 /** The dark ring round a dot, which parts it from a dark globe; on a light one the land does that. */
@@ -40,7 +41,7 @@ function dressed(id: string, key: string, value: unknown, worn: WornLook | undef
   const own = OF_THE_LOOK[id]?.[key];
   if (own) return worn[own];
   if (!worn.data) return value;
-  if (key === 'text-halo-color' || (key.endsWith('stroke-color') && isDarkRing(value))) return worn.land;
+  if (onLight(worn.name) && (key === 'text-halo-color' || (key.endsWith('stroke-color') && isDarkRing(value)))) return worn.land;
   return darker(value, worn);
 }
 
@@ -82,7 +83,7 @@ export function dressPopup(popup: Element | undefined, worn: WornLook | undefine
   if (!popup || !worn) return;
   for (const el of popup.querySelectorAll<HTMLElement>('.maplibregl-popup-content [style]')) {
     const written = (el.dataset.written ??= el.getAttribute('style')!);
-    el.setAttribute('style', worn.data ? onLightGlass(written, worn) : written);
+    el.setAttribute('style', onLight(worn.name) ? onLightGlass(written, worn) : written);
   }
 }
 

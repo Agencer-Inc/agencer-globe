@@ -61,8 +61,25 @@ export const LOOKS: Readonly<Record<LookName, LookRow>> = {
   dpaper: { sea: '#1D1C1A', land: '#1D1C1A', border: '#CFC9BB', coast: '#CFC9BB', rim: '#CFC9BB', dot: '#D3CDBF', ground: '#1D1C1A', ink: '#D3CDBF', paper: true },
 };
 
-/** A look of the table with the ground it stands on now. */
-export type WornLook = LookRow & { name: LookName };
+/**
+ * HIS OWN COLOUR, no row of the table: the app makes a whole look out of one colour that he names ("make your entire UI
+ * coral") and hands the globe its eight, by the names of a row, beside the look whose family it belongs to: `white` for one
+ * on which dark ink stands, `dark` for one with light ink. The data layers are reckoned here, by numbers, for there are as
+ * many such rows as there are colours.
+ */
+export type OwnRow = Pick<LookRow, 'sea' | 'land' | 'border' | 'coast' | 'rim' | 'dot' | 'ground' | 'ink'>;
+/** The order in which an address writes them. */
+const OWN_ROW: readonly (keyof OwnRow)[] = ['sea', 'land', 'border', 'coast', 'rim', 'dot', 'ground', 'ink'];
+
+/**
+ * A look of the table with the ground it stands on now; `own` says that its colours are none of the table's. `colour` is
+ * the one that the app made them of where the globe alone wears it: the page tells it in its view (lib/pane-state.ts),
+ * so that the globe has it in the next window too.
+ */
+export type WornLook = LookRow & { name: LookName; own?: true; colour?: string };
+
+/** Whether dark ink stands on this look: its data colours are the darker ones, its popups light glass. */
+export const onLight = (name: LookName) => LOOKS[name].data !== undefined;
 
 export function isLookName(value: unknown): value is LookName {
   return typeof value === 'string' && Object.hasOwn(LOOKS, value);
@@ -70,6 +87,13 @@ export function isLookName(value: unknown): value is LookName {
 
 export function isGround(value: unknown): value is string {
   return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
+}
+
+/** The eight colours of a row that is no row of the table, each `#rrggbb`; null when one is missing or no colour. */
+export function ownRow(value: unknown): OwnRow | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const given = value as Record<string, unknown>;
+  return OWN_ROW.every((key) => isGround(given[key])) ? (Object.fromEntries(OWN_ROW.map((key) => [key, given[key]])) as OwnRow) : null;
 }
 
 /**
@@ -129,8 +153,10 @@ const hologramLook = (): Look => ({
  * the page are the one ground the globe stands on, so no box shows round it.
  * MapLibre's own glow is off; the globe's edge is lib/globe-edge.ts.
  */
-export function wearing(name: LookName, ground?: string): Look {
-  const worn: WornLook = { ...LOOKS[name], name, ...(ground ? { ground } : {}) };
+export function wearing(name: LookName, ground?: string, own?: OwnRow | null, colour?: string): Look {
+  const worn: WornLook = {
+    ...(own ? { ...own, own: true as const, data: dataOn(own, onLight(name)), ...(colour ? { colour } : {}) } : LOOKS[name]), name, ...(ground ? { ground } : {}),
+  };
   return {
     sky: {
       'sky-color': worn.ground,
@@ -151,8 +177,14 @@ export function lookFromAddress(search: string): Look {
   const name = params.get('look');
   if (name === 'hologram') return hologramLook();
   const ground = params.get('ground');
-  if (isLookName(name)) return wearing(name, isGround(ground) ? ground : undefined);
+  if (isLookName(name)) return wearing(name, isGround(ground) ? ground : undefined, ownFromAddress(params.get('colours')));
   return defaultLook();
+}
+
+/** `colours=` in the address: the eight of OWN_ROW in their order, as `rrggbb` with a dash between, so that a globe opened in his own colour starts in it. */
+function ownFromAddress(written: string | null): OwnRow | null {
+  const parts = written?.split('-') ?? [];
+  return parts.length === OWN_ROW.length ? ownRow(Object.fromEntries(OWN_ROW.map((key, i) => [key, `#${parts[i]}`]))) : null;
 }
 
 /**
@@ -182,6 +214,44 @@ const brightness = (hex: string) => {
 export function contrast(a: string, b: string): number {
   const [dim, bright] = [brightness(a), brightness(b)].sort((x, y) => x - y);
   return (bright + 0.05) / (dim + 0.05);
+}
+
+/**
+ * The ink of what stands on the page beside the globe: the look's own, unless it cannot be read on this ground. A light
+ * globe on the hologram's black is one, and a globe that alone wears a colour of his in a dark window.
+ */
+export function inkOnGround({ ink, ground }: Pick<LookRow, 'ink' | 'ground'>): string {
+  if (contrast(ink, ground) >= 4.5) return ink;
+  return contrast(LOOKS.white.ink, ground) > contrast(LOOKS.dark.ink, ground) ? LOOKS.white.ink : LOOKS.dark.ink;
+}
+
+/** How far a mark of the data has to stand out from the sea and the land. */
+const MARK_CONTRAST = 3;
+
+/**
+ * A data colour as it can be seen on this sea and this land: itself where it can
+ * be seen already, else the same hue, darker where dark ink stands on them and
+ * paler where light ink does, by the least step that is enough.
+ */
+export function seenOn(colour: string, { sea, land }: Pick<OwnRow, 'sea' | 'land'>, light: boolean): string {
+  const full = colour.length === 4 ? colour.replace(/[0-9a-f]/gi, '$&$&') : colour;
+  const seen = (hex: string) => Math.min(contrast(hex, sea), contrast(hex, land)) >= MARK_CONTRAST;
+  let shown = full;
+  for (let share = 0.04; !seen(shown) && share < 1; share += 0.04) shown = mix(full, light ? '#000000' : '#ffffff', share);
+  return shown === full ? colour : shown;
+}
+
+/** The night's shade and the casing under a route are no marks: they are made of the sea and the land themselves. */
+const NIGHTS = ['#000022', '#0d0030'];
+const CASING = '#001014';
+/** The colours that come with a row of the data, not with the layer, and that every light look of the table can show: the map looks those up by itself, so each stands in the table it is given. */
+const WITH_A_ROW = ['#546e7a', '#666666', '#ab47bc'];
+
+/** The data colours of a row that is no row of the table, each one that has to give way with the colour in its place. */
+function dataOn(own: OwnRow, light: boolean): Readonly<Record<string, string>> {
+  const marks = [...Object.keys(DATA_ON_LIGHT), ...WITH_A_ROW].filter((c) => !NIGHTS.includes(c) && c !== CASING);
+  const table = Object.fromEntries(marks.map((c) => [c, seenOn(c, own, light)] as const).filter(([c, shown]) => c !== shown));
+  return light ? { ...table, ...Object.fromEntries(NIGHTS.map((c) => [c, mix(own.sea, '#000000', 0.35)])), [CASING]: mix(own.land, '#ffffff', 0.7) } : table;
 }
 
 /**
