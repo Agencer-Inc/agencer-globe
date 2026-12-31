@@ -13,10 +13,11 @@
  *   the mountains                      the view is one country, or closer       ──▶ to the nearest high ground, so close
  *                                                                                   that it stands up (high-ground.ts)
  *
- * AN ORDER WITH A PLACE IS NEVER MOVED AWAY: "Show me earthquakes over Paris." stays over Paris, and "none there" stays
- * true. "Show me the mountains of Switzerland." alone goes on from the whole country down to its highest ground, as the
- * houses of a town do (stand-up.ts). A layer that has nothing on the whole earth moves nothing. And a hand on the map
- * ends it: the view is his.
+ * AN ORDER WITH A PLACE IS NEVER MOVED AWAY FROM HERE: "Show me earthquakes over Paris." stays over Paris, and "none
+ * there" stays true. Who gave the order may go on to the nearest one with an order of its own (in-view.ts, nearest).
+ * "Show me the mountains of Switzerland." alone goes on from the whole country down to its highest ground, as the houses
+ * of a town do (stand-up.ts). A layer that has nothing on the whole earth moves nothing. And a hand on the map ends it:
+ * the view is his.
  *
  * PURE ON PURPOSE, like in-view.ts: page.tsx hands in what it holds, and moves the camera.
  */

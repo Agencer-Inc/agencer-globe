@@ -36,6 +36,29 @@ describe('what stands in view', () => {
   });
 });
 
+describe('where the nearest one stands, of a layer with nothing in view', () => {
+  // Value: protects=who speaks for the globe can go to the nearest quake and say how far it is; fails_when=an empty map stays the whole answer; why_new=typed test of Dec 31 2026, "Show me earthquakes over Paris."; seam=inViewNow, nearest
+  it('"Show me earthquakes over Paris.": the nearest one on the ball of the earth, and how far it is from the middle of the view', () => {
+    const near = now({ order: PARIS })?.nearest?.earthquakes;
+    expect(near).toMatchObject({ lat: 37.1, lng: 37.0 });
+    expect(near?.km).toBeCloseTo(3072.8, 0);
+  });
+  it('the way over the date line is the short one', () => {
+    const near = now({ order: { ts: 1_000, lat: -17, lng: 179, zoom: 9 } })?.nearest?.earthquakes;
+    expect(near).toMatchObject({ lat: -17.8, lng: -178.6 });
+    expect(near?.km).toBeCloseTo(269.7, 0);
+  });
+  it('none is told where one stands in view, where the layer has none on the earth, where its rows still come, and where it has no one spot', () => {
+    expect(now({ order: { ts: 1_000, bbox: [25.6, 35.8, 44.8, 42.1], padding: 40, maxZoom: 12 } })?.nearest).toEqual({});
+    expect(now({ order: PARIS, data: { earthquakes: [] } })).toMatchObject({ rows: { earthquakes: 0 }, nearest: {} });
+    expect(now({ order: PARIS, data: {} })).toMatchObject({ coming: ['earthquakes'], nearest: {} });
+    expect(now({ order: PARIS, active: { cables: true }, data: { submarine_cables: [{ lat: 10, lng: 10 }] } })?.nearest).toEqual({});
+  });
+  it('a row with no place of its own is no nearest one', () => {
+    expect(now({ order: PARIS, data: { earthquakes: [{ lat: null, lng: 2 }, { lat: 60, lng: 10 }] } })?.nearest?.earthquakes).toMatchObject({ lat: 60, lng: 10 });
+  });
+});
+
 describe('a layer that is not known is left out, never told as 0', () => {
   const box = { west: 2, south: 48, east: 3, north: 49 };
   it('its rows have not come yet: it is on its way, and who asks may wait for it', () => expect(rowsInView({ fires: true }, {}, 9, box, false)).toEqual({ rows: {}, coming: ['fires'] }));

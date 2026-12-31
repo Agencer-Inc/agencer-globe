@@ -5,7 +5,8 @@
  * not hear: "Show me earthquakes over Paris." brings Paris, and an empty map.
  * So the pane counts the rows that it DRAWS inside the box where its camera
  * stands, or where the camera is on its way to, and tells the count with its
- * view. Whoever speaks for the globe can then say that there is none.
+ * view. Whoever speaks for the globe can then say that there is none, and go to
+ * the nearest one: the page holds the rows, so it tells that spot as well.
  *
  * A LAYER THAT IS NOT KNOWN IS LEFT OUT, NEVER 0. Its rows have not come yet; or
  * they come bit by bit, and a first empty bit is no answer; or its question is
@@ -21,6 +22,8 @@ import { OSIRIS_LAYERS, genericLayers } from './layers-catalog';
 export interface Box { west: number; south: number; east: number; north: number }
 export interface Aim { lat: number; lng: number; zoom: number }
 export interface Size { width: number; height: number }
+/** A row that stands out of view, and how far from the middle of the view. */
+export interface Nearest { lat: number; lng: number; km: number }
 
 /** The last camera order that the page took (page.tsx: flyToLocation or fitBounds). */
 export type CameraOrder =
@@ -32,6 +35,8 @@ export interface InView extends Aim {
   rows: Record<string, number>;
   /** The layers whose rows are still on their way: who asks may wait for these a moment, and for no other. */
   coming: string[];
+  /** Layer id -> its nearest row, where none of its rows stands in view and it has some elsewhere. */
+  nearest?: Record<string, Nearest>;
 }
 
 /** From here on each plane is drawn. From further away one of ten is: the whole sky at once is a carpet. */
@@ -97,6 +102,18 @@ export const spotsOf = (ids: readonly string[], data: Record<string, unknown>): 
   ids.flatMap(keysOf).flatMap(key => (Array.isArray(data[key]) ? data[key] as ({ lat?: unknown; lng?: unknown } | null)[] : []))
     .flatMap(row => (isNumber(row?.lat) && isNumber(row?.lng) ? [{ lat: row.lat, lng: row.lng }] : []));
 
+const RAD = Math.PI / 180, EARTH_KM = 6371;
+/** The row of a layer nearest to this place, over the ball of the earth; null where the layer has none. */
+export function nearestOf(id: string, data: Record<string, unknown>, from: { lat: number; lng: number }): Nearest | null {
+  let best: Nearest | null = null;
+  for (const { lat, lng } of spotsOf([id], data)) {
+    const a = Math.sin(((lat - from.lat) * RAD) / 2) ** 2 + Math.cos(from.lat * RAD) * Math.cos(lat * RAD) * Math.sin(((lng - from.lng) * RAD) / 2) ** 2;
+    const km = 2 * EARTH_KM * Math.asin(Math.min(1, Math.sqrt(a)));
+    if (best === null || km < best.km) best = { lat, lng, km };
+  }
+  return best;
+}
+
 /** Its rows come bit by bit, and more of them may still come. */
 export const isHalfHere = (id: string, camerasAreIn: boolean): boolean => BIT_BY_BIT[id] === true && !(camerasAreIn && id !== 'malware');
 
@@ -125,5 +142,10 @@ export function inViewNow(o: {
   const at = aim ?? o.camera;
   if (at === null) return null;
   const box = at.zoom < PART_OF_THE_EARTH_FROM ? null : aim === null && o.camera?.bounds ? o.camera.bounds : boxAt(at, o.size);
-  return { lat: at.lat, lng: at.lng, zoom: at.zoom, ...rowsInView(o.active, o.data, at.zoom, box, o.camerasAreIn) };
+  const seen = rowsInView(o.active, o.data, at.zoom, box, o.camerasAreIn), nearest: Record<string, Nearest> = {};
+  for (const id of Object.keys(seen.rows)) {
+    const spot = seen.rows[id] === 0 ? nearestOf(id, o.data, at) : null;
+    if (spot !== null) nearest[id] = spot;
+  }
+  return { lat: at.lat, lng: at.lng, zoom: at.zoom, ...seen, nearest };
 }
