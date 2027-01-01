@@ -283,7 +283,6 @@ const model = vi.hoisted(() => {
     }
     easeTo(o: S) { return this.animate('easeTo', o, 500); }
     flyTo(o: S) { return this.animate('flyTo', o, 1000); }
-    project([lng, lat]: [number, number]) { return { x: (lng - this.center.lng) * 2 ** this.zoom, y: (this.center.lat - lat) * 2 ** this.zoom }; }
     fitBounds(_b: unknown, o: S = {}) { return this.animate('fitBounds', o, 500); }
     setCenter(c: unknown) { this.place({ center: c }); return this; }
     getZoom() { return this.zoom; }
