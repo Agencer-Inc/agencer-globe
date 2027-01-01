@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Layers, BarChart3, Newspaper, Search, X, Globe, MapPinned, Route, Radar, Satellite, Moon, ExternalLink, AlertTriangle, Activity, Database, Wifi, Play, Network, Crosshair, Bluetooth, Pentagon, Radio , PenLine, PanelsTopLeft } from 'lucide-react';
 import { type TerrainStatus } from '@/lib/map-terrain';
 import { loadCameraCatalog, mergeCameraCatalog } from '@/lib/camera-catalog';
-import { announceDoorReady, installControlDoor, parseAllowedOrigins, type Answer, type Command as ControlCommand } from '@/lib/control-door';
+import { announceDoorReady, announcePicked, installControlDoor, parseAllowedOrigins, type Answer, type Command as ControlCommand, type DroppedPin } from '@/lib/control-door';
 import { type Bbox } from '@/lib/earth/places';
 import { DEFAULT_ACTIVE_LAYERS, genericLayers } from '@/lib/layers-catalog';
 import { buildPaneReport } from '@/lib/pane-state';
@@ -496,6 +496,11 @@ export default function Dashboard() {
     announceDoorReady(window, { allowedOrigins: parseAllowedOrigins(process.env.NEXT_PUBLIC_CONTROL_ORIGINS) });
   }, []);
 
+  /* He clicked the open tag of a pin. The page behind it is the parent's. */
+  const tellPicked = useCallback((pinId: string) => {
+    announcePicked(window, { allowedOrigins: parseAllowedOrigins(process.env.NEXT_PUBLIC_CONTROL_ORIGINS) }, pinId);
+  }, []);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     return installControlDoor(window, {
@@ -643,11 +648,9 @@ export default function Dashboard() {
                re-drop replaces the pin and makes it the newest, and a Map is not an
                array, so the entity count does not take pins for live rows. */
             const held = dataRef.current?.droppedPins;
-            const pins = new Map<string, { id: string; lat: number; lng: number; label: string | null }>(
-              held instanceof Map ? held : [],
-            );
+            const pins = new Map<string, DroppedPin>(held instanceof Map ? held : []);
             pins.delete(command.pinId);
-            pins.set(command.pinId, { id: command.pinId, lat: command.lat, lng: command.lng, label: command.label });
+            pins.set(command.pinId, { id: command.pinId, lat: command.lat, lng: command.lng, label: command.label, ...(command.tag === undefined ? {} : { tag: command.tag }) });
             dataRef.current = { ...dataRef.current, droppedPins: pins };
             setDataVersion(v => v + 1);
             break;
@@ -1506,6 +1509,7 @@ export default function Dashboard() {
           onMapCenter={setMapCenter}
           openFeature={openFeature}
           onFeatureOpen={setSelectedFeature}
+          onPinPicked={tellPicked}
           route={activeRoute}
           userLocation={
             navSession && navProgress

@@ -23,6 +23,7 @@ import {
   type Command,
   type DoorContext,
   announceDoorReady,
+  announcePicked,
   installControlDoor,
   isDoorOpen,
   isOriginAllowed,
@@ -775,6 +776,32 @@ describe('drop_pin — puts a labelled pin at a place, answers nothing about it'
     expect(new TextEncoder().encode(JSON.stringify(rows)).length).toBeLessThanOrEqual(48 * 1024);
   });
 
+  it('takes the tag that he can click; the address of its page is the parent\'s, and is not kept', () => {
+    const tag = { n: 2, name: 'Casa Lirio', price: '$165', note: '12 min, 3.1 miles', page: true };
+    expect(pin({ pinId: 'his-list-2', tag })).toMatchObject({ outcome: 'apply', command: { verb: 'drop_pin', pinId: 'his-list-2', tag } });
+    const d = pin({ tag: { name: 'Casa Lirio', price: '', opens: 'https://example.com/' } });
+    if (d.outcome !== 'apply' || d.command.verb !== 'drop_pin') throw new Error(`expected apply, got ${d.outcome}`);
+    expect(d.command.tag).toEqual({ n: null, name: 'Casa Lirio', price: null, note: null, page: false });
+    for (const none of [undefined, null]) {
+      const plain = pin({ tag: none });
+      if (plain.outcome !== 'apply') throw new Error(`expected apply, got ${plain.outcome}`);
+      expect(plain.command).not.toHaveProperty('tag');
+    }
+  });
+
+  it('refuses a tag with a wrong part, and says which part it is', () => {
+    const wrong: ReadonlyArray<[unknown, string]> = [
+      ['Casa Lirio', 'tag must be an object'], [['Casa Lirio'], 'tag must be an object'], [{}, 'tag.name'], [{ name: ' ' }, 'tag.name'], [{ name: 7 }, 'tag.name'],
+      [{ name: 'x'.repeat(MAX_PARAM_TEXT + 1) }, 'tag.name'], [{ name: 'x', price: 165 }, 'tag.price'], [{ name: 'x', note: {} }, 'tag.note'],
+      [{ name: 'x', n: 0 }, 'tag.n'], [{ name: 'x', n: 1.5 }, 'tag.n'], [{ name: 'x', n: '2' }, 'tag.n'], [{ name: 'x', page: 'https://example.com/' }, 'tag.page'],
+    ];
+    for (const [tag, says] of wrong) {
+      const d = pin({ tag });
+      if (d.outcome !== 'refuse' || d.ack.ok) throw new Error(`expected a refusal of ${JSON.stringify(tag)}`);
+      expect([d.deliverAck, d.ack.refused, d.ack.detail.includes(says)], JSON.stringify(tag)).toEqual([true, 'malformed', true]);
+    }
+  });
+
   it('is refused from a stranger and never acked, and on a protocol mismatch', () => {
     const stranger = planVerb(msg({ verb: 'drop_pin', ...TOKYO }), false, ctx());
     expect(stranger).toMatchObject({ outcome: 'refuse', deliverAck: false, ack: { refused: 'origin_not_allowed' } });
@@ -1407,6 +1434,14 @@ describe('the door says when the globe is ready (Dec 3 ride, G1 on a fresh page)
     const { win, parent } = framed();
     announceDoorReady(win, { allowedOrigins: [PARENT], search: '?layers=cctv' });
     expect(parent.postMessage).not.toHaveBeenCalled();
+  });
+
+  it('tells its parent which tag he chose, by the pin\'s id alone, and nobody when the door is shut', () => {
+    const { win, parent } = framed();
+    announcePicked(win, { allowedOrigins: [PARENT], search: '?layers=cctv' }, 'his-list-2');
+    expect(parent.postMessage).not.toHaveBeenCalled();
+    announcePicked(win, { allowedOrigins: [PARENT], search: '?control=1' }, 'his-list-2');
+    expect(parent.postMessage.mock.calls).toEqual([[{ v: PROTOCOL, picked: 'his-list-2' }, PARENT]]);
   });
 
   it('says nothing when it is not framed', () => {

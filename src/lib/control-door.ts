@@ -8,7 +8,8 @@
  * demand a fresh state report, and open a feature's popup. Every accepted verb
  * answers with an ack naming what changed; every rejected one answers with a
  * refusal named in words.
- * A thirteenth, drop_pin, puts a labelled pin at a coordinate. A fourteenth,
+ * A thirteenth, drop_pin, puts a labelled pin at a coordinate, or a tag that he
+ * can click: which one he chose is told to the parent. A fourteenth,
  * set_look, puts a look of the app on the globe that is already there.
  *
  * EVERY VERB HERE PERFORMS. None of them answers a question, and an ack says
@@ -172,6 +173,21 @@ export const MAX_PARAM_TEXT = 200;
  *  row, 20 pins stay under 48 KiB and leave the rest of the report its room. */
 export const MAX_PINS = 20;
 
+/** What stands on a pin's tag, or in words why it is none: a part that is wrong is refused, never left out in silence. */
+function readTag(value: unknown): PlaceTag | string {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return 'tag must be an object that holds at least a name';
+  const { n, name, price, note, page } = value as Record<string, unknown>;
+  const isText = (part: unknown): part is string => typeof part === 'string' && part.length <= MAX_PARAM_TEXT;
+  if (!isText(name) || name.trim() === '') return `tag.name must be a non-empty string of at most ${MAX_PARAM_TEXT} characters`;
+  for (const [key, part] of Object.entries({ price, note })) {
+    if (part !== undefined && part !== null && !isText(part)) return `tag.${key} must be a string of at most ${MAX_PARAM_TEXT} characters`;
+  }
+  if (n !== undefined && n !== null && !(typeof n === 'number' && Number.isInteger(n) && n > 0 && n < 1000)) return 'tag.n must be a whole number from 1 to 999';
+  if (page !== undefined && typeof page !== 'boolean') return 'tag.page must be true or false';
+  const textOr = (part: unknown) => (typeof part === 'string' && part.trim() !== '' ? part : null);
+  return { n: typeof n === 'number' ? n : null, name, price: textOr(price), note: textOr(note), page: page === true };
+}
+
 export type RefusalReason =
   | 'origin_not_allowed'
   | 'bad_protocol'
@@ -287,8 +303,9 @@ export type Command =
    * Put a labelled pin at a coordinate the sender already resolved. An
    * annotation, like a drawn shape: it is listed with the shapes, never with
    * the layers, and a pin sent again under the same id moves rather than stacks.
+   * One with a tag stands as a tag that he can click (lib/place-tags.ts).
    */
-  | { verb: 'drop_pin'; pinId: string; lat: number; lng: number; label: string | null }
+  | { verb: 'drop_pin'; pinId: string; lat: number; lng: number; label: string | null; tag?: PlaceTag }
   /**
    * One picture of the map as it stands, for the window that holds this page
    * (lib/map-picture.ts). The ack says that it was heard; the picture itself
@@ -300,8 +317,15 @@ export type Command =
 /** One more word to the window that asked, under the ask's own id. What `transfer` names is handed over, not copied. */
 export type Answer = (more: Record<string, unknown>, transfer?: Transferable[]) => void;
 
+/**
+ * What stands on the tag of a pin: its number in the list that it came from, its
+ * name, its price, one more thing that is known of it, and whether the parent has
+ * a page to open for it. Which page that is stays with the parent.
+ */
+export type PlaceTag = { n: number | null; name: string; price: string | null; note: string | null; page: boolean };
+
 /** A pin as the map draws it and the state report lists it. */
-export type DroppedPin = { id: string; lat: number; lng: number; label: string | null };
+export type DroppedPin = { id: string; lat: number; lng: number; label: string | null; tag?: PlaceTag };
 
 /** The live state planVerb needs to decide. Read at call time, never closed over. */
 export interface DoorContext {
@@ -1094,7 +1118,7 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
     case 'drop_pin': {
       // fly_to's coordinate rule and words: the sender resolved the place, and
       // this door does not geocode.
-      const { lat, lng, label, pinId } = message as { lat?: unknown; lng?: unknown; label?: unknown; pinId?: unknown };
+      const { lat, lng, label, pinId, tag } = message as { lat?: unknown; lng?: unknown; label?: unknown; pinId?: unknown; tag?: unknown };
       const okLat = typeof lat === 'number' && Number.isFinite(lat) && Math.abs(lat) <= 90;
       const okLng = typeof lng === 'number' && Number.isFinite(lng) && Math.abs(lng) <= 180;
       if (!okLat || !okLng) {
@@ -1122,6 +1146,11 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
         };
       }
 
+      const itsTag = tag === undefined || tag === null ? null : readTag(tag);
+      if (typeof itsTag === 'string') {
+        return { outcome: 'refuse', ack: refusal(id, name, 'malformed', itsTag), deliverAck: true };
+      }
+
       // The ack is built here, before the React side runs, so a pin sent with
       // no id is named from its place: the ack can say which pin it made, and a
       // second drop on the same place moves that pin.
@@ -1137,7 +1166,7 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
       }
       return {
         outcome: 'apply',
-        command: { verb: name, pinId: pinned, lat, lng, label: pinLabel },
+        command: { verb: name, pinId: pinned, lat, lng, label: pinLabel, ...(itsTag === null ? {} : { tag: itsTag }) },
         // What CHANGED, and nothing about what is at the place.
         ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { pinned, lat, lng } },
       };
@@ -1215,11 +1244,28 @@ export function announceDoorReady(
   win: Window,
   opts: { allowedOrigins: readonly string[]; search?: string },
 ): void {
+  tellParent(win, opts, { ...READY_MESSAGE });
+}
+
+/**
+ * He clicked the open tag of a pin: that one is his choice. The parent sent the
+ * pin and knows what stands behind it, so it hears the pin's id and no more.
+ */
+export function announcePicked(
+  win: Window,
+  opts: { allowedOrigins: readonly string[]; search?: string },
+  pinId: string,
+): void {
+  tellParent(win, opts, { v: PROTOCOL, picked: pinId });
+}
+
+/** One word to the page that frames this one, one copy for each origin the door answers. */
+function tellParent(win: Window, opts: { allowedOrigins: readonly string[]; search?: string }, word: object): void {
   if (!isDoorOpen(opts.search ?? win.location?.search ?? '')) return;
   const parent = win.parent as { postMessage?: (data: unknown, origin: string) => void } | null;
   if (parent === null || parent === undefined || (parent as unknown) === win) return;
   for (const origin of opts.allowedOrigins) {
-    try { parent.postMessage?.({ ...READY_MESSAGE }, origin); } catch { /* parent went away */ }
+    try { parent.postMessage?.(word, origin); } catch { /* parent went away */ }
   }
 }
 

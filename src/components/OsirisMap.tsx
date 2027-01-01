@@ -32,6 +32,7 @@ import {
 } from '@/lib/layer-paint';
 import { popupHtml, type PopupSpec } from '@/lib/layer-popup';
 import type { Answer, DroppedPin } from '@/lib/control-door';
+import { PlaceTags, isTagged } from '@/lib/place-tags';
 
 /** The catalogue fields the satellite layer and its popup actually read. */
 interface SatelliteRow {
@@ -45,6 +46,7 @@ interface SatelliteRow {
   noradId?: string;
 }
 import 'maplibre-gl/dist/maplibre-gl.css';
+import './place-tags.css';
 
 interface OsirisMapProps {
   data: any;
@@ -116,6 +118,8 @@ interface OsirisMapProps {
    *  null when it closes — a closed popup still reported as open is exactly the
    *  kind of false state this whole effort exists to remove. */
   onFeatureOpen?: (f: { layer: string; id: string; label: string; lat: number; lng: number } | null) => void;
+  /** The pin whose open tag he clicked. */
+  onPinPicked?: (pinId: string) => void;
 }
 
 function computeSolarTerminator(): [number, number][] {
@@ -158,7 +162,7 @@ function popupLabel(props: Record<string, unknown>, spec: PopupSpec): string {
   return '';
 }
 
-function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, fitBounds = null, projection = 'globe', terrainEnabled = false, terrainRetry = 0, terrainFocus = 0, onTerrainStatusChange, look, pictureAsk = null, mapStyle = 'dark', sweepData, scanTargets = [], demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], drawMode = null, onDrawComplete, onDrawProgress, onDrawCancel, drawCommand = null, onMapCenter, route = null, userLocation = null, followUser = false, onFollowInterrupt, navigating = false, aircraftAirports = {}, openFeature = null, onFeatureOpen, onSettled }: OsirisMapProps) {
+function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, fitBounds = null, projection = 'globe', terrainEnabled = false, terrainRetry = 0, terrainFocus = 0, onTerrainStatusChange, look, pictureAsk = null, mapStyle = 'dark', sweepData, scanTargets = [], demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], drawMode = null, onDrawComplete, onDrawProgress, onDrawCancel, drawCommand = null, onMapCenter, route = null, userLocation = null, followUser = false, onFollowInterrupt, navigating = false, aircraftAirports = {}, openFeature = null, onFeatureOpen, onPinPicked, onSettled }: OsirisMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
@@ -2781,13 +2785,23 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
   // ── DROPPED PINS ──
   // The control door's drop_pin, kept by the page in its data store as a Map by
   // id. One source for every pin: an empty Map draws none, so a clear lifts them.
+  // A pin with a tag is no dot with a name: it stands as a tag that he can click.
   const droppedPins: Map<string, DroppedPin> | null = data?.droppedPins instanceof Map ? data.droppedPins : null;
+  const placeTags = useRef<PlaceTags | null>(null);
+  useEffect(() => {
+    if (!mapReady || !mapRef.current) return;
+    const tags = new PlaceTags(mapRef.current, element => new maplibregl.Marker({ element, anchor: 'bottom', opacityWhenCovered: '0' }), id => onPinPicked?.(id));
+    placeTags.current = tags;
+    return () => { tags.remove(); placeTags.current = null; };
+  }, [mapReady, onPinPicked]);
   useEffect(() => {
     if (!mapReady || !mapRef.current) return;
     const map = mapRef.current;
+    const pins = Array.from(droppedPins?.values() ?? []);
+    placeTags.current?.show(pins.filter(isTagged));
     const collection = {
       type: 'FeatureCollection' as const,
-      features: Array.from(droppedPins?.values() ?? []).map(pin => ({
+      features: pins.filter(pin => !isTagged(pin)).map(pin => ({
         type: 'Feature' as const,
         properties: { id: pin.id, label: pin.label ?? '' },
         geometry: { type: 'Point' as const, coordinates: [pin.lng, pin.lat] },
@@ -2803,7 +2817,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     if (!map.getLayer('dropped-pins-label')) {
       map.addLayer({ id: 'dropped-pins-label', type: 'symbol', source: 'dropped-pins', layout: { 'text-field': ['get', 'label'], 'text-size': 11, 'text-offset': [0, 1.2], 'text-anchor': 'top', 'text-allow-overlap': true, 'text-ignore-placement': true }, paint: { 'text-color': '#00E5FF', 'text-halo-color': '#000000', 'text-halo-width': 2 } });
     }
-  }, [mapReady, droppedPins]);
+  }, [mapReady, droppedPins, onPinPicked]);
 
   // ── DIRECTIONS ROUTE ──
   useEffect(() => {

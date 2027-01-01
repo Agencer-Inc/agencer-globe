@@ -283,6 +283,7 @@ const model = vi.hoisted(() => {
     }
     easeTo(o: S) { return this.animate('easeTo', o, 500); }
     flyTo(o: S) { return this.animate('flyTo', o, 1000); }
+    project([lng, lat]: [number, number]) { return { x: (lng - this.center.lng) * 2 ** this.zoom, y: (this.center.lat - lat) * 2 ** this.zoom }; }
     fitBounds(_b: unknown, o: S = {}) { return this.animate('fitBounds', o, 500); }
     setCenter(c: unknown) { this.place({ center: c }); return this; }
     getZoom() { return this.zoom; }
@@ -388,7 +389,14 @@ const model = vi.hoisted(() => {
     on() { return this; }
     remove() { this.el.remove(); return this; }
   }
-  class Marker { constructor() { return chain() as Marker; } }
+  /** One with an element of its own holds it in the map's container; where it stands there is the real map's work. */
+  class Marker {
+    constructor({ element }: S = {}) {
+      if (!(element instanceof HTMLElement)) return chain() as Marker;
+      const self: unknown = new Proxy({}, { get: (_t, k) => (...[map]: ModelMap[]) => { if (k === 'addTo') map.getContainer().append(element); if (k === 'remove') element.remove(); return self; } });
+      return self as Marker;
+    }
+  }
   class GeoJSONSource {}
   return { ModelMap, Popup, popups, Marker, GeoJSONSource, ON_MAC, shown, squareAt };
 });
@@ -1216,6 +1224,26 @@ describe('a picture of the running map (picture)', () => {
     expect(source.postMessage.mock.calls.map(([data]) => data).filter((data) => !('verb' in data))).toEqual([{ v: PROTOCOL, id: 'p1', picture: 'the picture' }]);
     expect(page.map.asks).toEqual(asks);
     expect(page.map.camera).toHaveLength(moves);
+  });
+});
+
+describe('a pin with a tag (drop_pin)', () => {
+  it('stands as a tag that he can click, and one without a tag stays a dot with its words', async () => {
+    const page = await mount('?control=1&tiles=local&look=white&menus=none');
+    const onPinPicked = vi.fn();
+    const at = { lat: 34.41, lng: -119.69 };
+    const tag = { n: 1, name: 'Casa Lirio', price: '$165', note: null, page: true };
+    const pins = (...held: Spec[]) => ({ droppedPins: new Map(held.map((pin) => [pin.id, pin])) });
+    await page.rerender({ onPinPicked, data: pins({ id: 'plain', ...at, label: 'Here' }, { id: 'his-list-1', ...at, label: '1. Casa Lirio ($165)', tag }) });
+    expect(page.map.sources['dropped-pins'].data.features.map((f: Spec) => f.properties)).toEqual([{ id: 'plain', label: 'Here' }]);
+    const tags = () => [...document.querySelectorAll<HTMLButtonElement>('.place-tag-box')];
+    expect(tags().map((el) => el.getAttribute('aria-label'))).toEqual(['1. Casa Lirio, $165']);
+    tags()[0].click();
+    expect(onPinPicked).not.toHaveBeenCalled();
+    tags()[0].click();
+    expect(onPinPicked.mock.calls).toEqual([['his-list-1']]);
+    await page.rerender({ data: pins() });
+    expect(tags()).toEqual([]);
   });
 });
 
