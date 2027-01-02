@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   shapesToGeoJSON, contentsToGeoJSON, contentsToCSV,
-  serializeShapes, deserializeShapes,
+  serializeShapes, deserializeShapes, shapeStore, STORAGE_KEY,
 } from './aoi-export';
 import { toShape } from './draw';
 import type { AoiReport } from './aoi';
@@ -120,5 +120,25 @@ describe('persistence', () => {
     expect(s.areaKm2).toBe(0);
     expect(s.color).toBe('#00E5FF');
     expect(Number.isFinite(s.createdAt)).toBe(true);
+  });
+});
+
+describe('where the drawn areas are kept', () => {
+  const shelf = (held: Map<string, string>) => ({ getItem: (k: string) => held.get(k) ?? null, setItem: (k: string, v: string) => void held.set(k, v), removeItem: (k: string) => void held.delete(k) });
+  const windowWith = (search: string, disk: Map<string, string>, own = new Map<string, string>(), shut = false) => ({
+    location: { search }, sessionStorage: shelf(own),
+    get localStorage() { if (shut) throw new Error('no store here'); return shelf(disk); },
+  }) as unknown as Window;
+  it('by hand they stand there again on the next visit', () => {
+    const disk = new Map<string, string>(), own = new Map<string, string>(); shapeStore(windowWith('', disk, own))!.setItem(STORAGE_KEY, serializeShapes([path]));
+    expect(deserializeShapes(shapeStore(windowWith('?look=white', disk))!.getItem(STORAGE_KEY))).toHaveLength(1); expect(own.size).toBe(0);
+  });
+  it('held by the app they lie in this window alone, and the line of another day goes from the disk', () => {
+    const disk = new Map([[STORAGE_KEY, serializeShapes([path])], ['something else', 'stays']]), own = new Map<string, string>(), win = windowWith('?control=1&look=white', disk, own);
+    expect(shapeStore(win)!.getItem(STORAGE_KEY)).toBeNull(); shapeStore(win)!.setItem(STORAGE_KEY, serializeShapes([path]));
+    expect([...disk.keys()]).toEqual(['something else']); expect([...own.keys()]).toEqual([STORAGE_KEY]);
+  });
+  it('a browser that gives no store breaks nothing', () => {
+    expect(shapeStore(windowWith('', new Map(), new Map(), true))).toBeNull(); expect(shapeStore(windowWith('?control=1', new Map(), new Map(), true))).toBeNull();
   });
 });

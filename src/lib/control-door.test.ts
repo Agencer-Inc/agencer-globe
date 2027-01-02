@@ -7,6 +7,8 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ACTIVE_LAYERS } from './layers-catalog';
+import { LOOKS } from './look';
+import { OWN_ROWS } from './own-rows.fixture';
 import {
   ControlQueue,
   DEFAULT_ALLOWED_ORIGINS,
@@ -17,9 +19,11 @@ import {
   MAX_QUEUE,
   MAX_SHAPE_POINTS,
   PROTOCOL,
+  type Answer,
   type Command,
   type DoorContext,
   announceDoorReady,
+  announcePicked,
   installControlDoor,
   isDoorOpen,
   isOriginAllowed,
@@ -472,6 +476,19 @@ describe('shapeProblems names what is wrong with a geometry, in words', () => {
     expect(shapeProblems('line', [[0, 0], [22.5, 114.05]]).join(' ')).toMatch(/swapped/);
   });
 
+  /* San Francisco to Tokyo: one line over the Pacific, its longitudes counted
+     on past the date line. An area keeps the old bound, for its ring is asked
+     what stands inside it. */
+  it('lets a line count on over the date line, and no other shape', () => {
+    const overThePacific = [[-122.42, 37.77], [-179, 48], [-181, 48], [-220.31, 35.69]];
+    expect(shapeProblems('line', overThePacific)).toEqual([]);
+    for (const kind of ['polygon', 'rectangle', 'circle']) {
+      expect(shapeProblems(kind, overThePacific).join(' '), kind).toMatch(/vertex 2 lng -181 is outside -180\.\.180/);
+    }
+    expect(shapeProblems('line', [[0, 0], [541, 0]]).join(' ')).toMatch(/vertex 1 lng 541 is outside -540\.\.540/);
+    expect(shapeProblems('line', [[0, 0], [-181, 91]]).join(' ')).toMatch(/lat 91/);
+  });
+
   /* MAX_QUEUE bounds how MANY verbs may wait; nothing bounded how big ONE of
      them could be. A ring is rendered as its own maplibre source and layer
      per shape (OsirisMap.tsx:2408), so an unbounded one is an unbounded
@@ -759,6 +776,32 @@ describe('drop_pin — puts a labelled pin at a place, answers nothing about it'
     expect(new TextEncoder().encode(JSON.stringify(rows)).length).toBeLessThanOrEqual(48 * 1024);
   });
 
+  it('takes the tag that he can click; the address of its page is the parent\'s, and is not kept', () => {
+    const tag = { n: 2, name: 'Casa Lirio', price: '$165', note: '12 min, 3.1 miles', page: true };
+    expect(pin({ pinId: 'his-list-2', tag })).toMatchObject({ outcome: 'apply', command: { verb: 'drop_pin', pinId: 'his-list-2', tag } });
+    const d = pin({ tag: { name: 'Casa Lirio', price: '', opens: 'https://example.com/' } });
+    if (d.outcome !== 'apply' || d.command.verb !== 'drop_pin') throw new Error(`expected apply, got ${d.outcome}`);
+    expect(d.command.tag).toEqual({ n: null, name: 'Casa Lirio', price: null, note: null, page: false });
+    for (const none of [undefined, null]) {
+      const plain = pin({ tag: none });
+      if (plain.outcome !== 'apply') throw new Error(`expected apply, got ${plain.outcome}`);
+      expect(plain.command).not.toHaveProperty('tag');
+    }
+  });
+
+  it('refuses a tag with a wrong part, and says which part it is', () => {
+    const wrong: ReadonlyArray<[unknown, string]> = [
+      ['Casa Lirio', 'tag must be an object'], [['Casa Lirio'], 'tag must be an object'], [{}, 'tag.name'], [{ name: ' ' }, 'tag.name'], [{ name: 7 }, 'tag.name'],
+      [{ name: 'x'.repeat(MAX_PARAM_TEXT + 1) }, 'tag.name'], [{ name: 'x', price: 165 }, 'tag.price'], [{ name: 'x', note: {} }, 'tag.note'],
+      [{ name: 'x', n: 0 }, 'tag.n'], [{ name: 'x', n: 1.5 }, 'tag.n'], [{ name: 'x', n: '2' }, 'tag.n'], [{ name: 'x', page: 'https://example.com/' }, 'tag.page'],
+    ];
+    for (const [tag, says] of wrong) {
+      const d = pin({ tag });
+      if (d.outcome !== 'refuse' || d.ack.ok) throw new Error(`expected a refusal of ${JSON.stringify(tag)}`);
+      expect([d.deliverAck, d.ack.refused, d.ack.detail.includes(says)], JSON.stringify(tag)).toEqual([true, 'malformed', true]);
+    }
+  });
+
   it('is refused from a stranger and never acked, and on a protocol mismatch', () => {
     const stranger = planVerb(msg({ verb: 'drop_pin', ...TOKYO }), false, ctx());
     expect(stranger).toMatchObject({ outcome: 'refuse', deliverAck: false, ack: { refused: 'origin_not_allowed' } });
@@ -887,6 +930,20 @@ describe('set_layers only — the anti-overload scope', () => {
     }
   });
 
+  /* In the app's own window nothing has a menu: each of the three came by a word
+     of the person, so the mountains go with "take everything off", and with the
+     next question too. They stayed on, and he was told that everything is off. */
+  it('sweeps the view layers with the rest where there are no menus', () => {
+    for (const only of [[], ['flights'], ['terrain_elevation']]) {
+      const got = planVerb(msg({ verb: 'set_layers', only }), true, ctx({ menusOff: true }));
+      if (got.outcome !== 'apply' || got.command.verb !== 'set_layers') throw new Error('expected a set');
+      expect(got.command.on).toEqual(only);
+      for (const view of ['day_night', 'terrain_3d', 'terrain_elevation']) {
+        expect(got.command.off.includes(view), `${view} behind only: [${only}]`).toBe(!only.includes(view));
+      }
+    }
+  });
+
   /* Exempt from the SWEEP, never from control. A caller that names one still
      gets it, in both directions. */
   it('still turns a view layer on when only names it', () => {
@@ -981,6 +1038,22 @@ describe('set_chrome — the panels are furniture, not data', () => {
     const got = planVerb(msg({ verb: 'set_chrome', visible: false }), true, ctx());
     if (got.outcome !== 'apply' || !got.ack.ok) throw new Error('expected an applied verb');
     expect(got.ack.changed).toEqual({ visible: false });
+  });
+});
+
+describe('set_chrome on a page without menus (?menus=none)', () => {
+  it('says by name that there is nothing to show', () => {
+    const got = planVerb(msg({ verb: 'set_chrome', visible: true }), true, ctx({ menusOff: true }));
+    if (got.outcome !== 'refuse' || got.ack.ok) throw new Error('expected a refusal');
+    expect(got.ack.refused).toBe('menus_off');
+    expect(got.deliverAck).toBe(true);
+  });
+
+  it('still takes visible: false, the app\'s first word, and still knows a word it cannot read', () => {
+    expect(planVerb(msg({ verb: 'set_chrome', visible: false }), true, ctx({ menusOff: true })).outcome).toBe('apply');
+    const got = planVerb(msg({ verb: 'set_chrome', visible: 'toggle' }), true, ctx({ menusOff: true }));
+    if (got.outcome !== 'refuse' || got.ack.ok) throw new Error('expected a refusal');
+    expect(got.ack.refused).toBe('malformed');
   });
 });
 
@@ -1080,6 +1153,111 @@ describe('set_basemap — the other half of the view strip', () => {
     }
     const old = planVerb({ v: 99, id: 'r1', verb: 'set_basemap', style: 'dark' }, true, ctx());
     if (old.outcome === 'refuse' && !old.ack.ok) expect(old.ack.refused).toBe('bad_protocol');
+  });
+});
+
+describe('picture: the map as it stands, for the window that holds this page', () => {
+  /** A page with its door open, and what the app's window hears. */
+  const open = () => {
+    const apply = vi.fn(), source = { postMessage: vi.fn() };
+    const stop = installControlDoor(window as unknown as Window, { allowedOrigins: [PARENT], search: '?control=1', readContext: ctx, apply });
+    const say = async (data: Record<string, unknown>, origin = PARENT) => {
+      const event = new MessageEvent('message', { data, origin });
+      Object.defineProperty(event, 'source', { value: source });
+      window.dispatchEvent(event);
+      await flush();
+    };
+    return { apply, source, say, stop };
+  };
+
+  it('is heard at once, and the picture follows by its own word: same window, same origin, same id, handed over', async () => {
+    const { apply, source, say, stop } = open();
+    await say(msg({ verb: 'picture', id: 'p1' }));
+    expect(source.postMessage.mock.calls).toEqual([[{ v: PROTOCOL, ok: true, id: 'p1', verb: 'picture', changed: {} }, PARENT]]);
+    const [command, answer] = apply.mock.calls[0] as [Command, Answer], picture = { width: 2 };
+    expect(command).toEqual({ verb: 'picture' });
+    answer({ picture }, [picture as unknown as Transferable]);
+    expect(source.postMessage).toHaveBeenLastCalledWith({ v: PROTOCOL, id: 'p1', picture }, PARENT, [picture]);
+    stop();
+  });
+
+  it('comes behind a look that was sent before it, and no other verb is handed an answer', async () => {
+    const { apply, say, stop } = open();
+    await say(msg({ verb: 'set_look', look: 'white' }));
+    await say(msg({ verb: 'picture', id: 'p2' }));
+    expect(apply.mock.calls.map((call) => [(call[0] as Command).verb, call.length])).toEqual([['set_look', 1], ['picture', 2]]);
+    stop();
+  });
+
+  it('a stranger gets neither', async () => {
+    const { apply, source, say, stop } = open();
+    await say(msg({ verb: 'picture', id: 'p3' }), 'https://elsewhere.example');
+    expect(apply).not.toHaveBeenCalled();
+    expect(source.postMessage.mock.calls.every(([data]) => (data as { ok?: boolean }).ok !== true)).toBe(true);
+    stop();
+  });
+});
+
+describe('set_look: the look of the app on the map that runs', () => {
+  it('takes each look of the table, with the ground it stands on or without one', () => {
+    for (const look of Object.keys(LOOKS)) {
+      const got = planVerb(msg({ verb: 'set_look', look, ground: '#080a14' }), true, ctx());
+      if (got.outcome !== 'apply' || !got.ack.ok) throw new Error(`expected ${look} to be worn`);
+      expect(got.command).toEqual({ verb: 'set_look', look, ground: '#080a14' });
+      expect(got.ack.changed).toEqual({ look, ground: '#080a14' });
+      const bare = planVerb(msg({ verb: 'set_look', look }), true, ctx());
+      if (bare.outcome !== 'apply') throw new Error(`expected ${look} to be worn without a ground`);
+      expect(bare.command).toEqual({ verb: 'set_look', look });
+    }
+  });
+
+  it('takes a colour of his own, all eight of its row or none of them', () => {
+    const { globe } = OWN_ROWS.coral;
+    const got = planVerb(msg({ verb: 'set_look', look: 'white', ground: '#ff7f50', colours: { ...globe, more: 'x' } }), true, ctx());
+    if (got.outcome !== 'apply' || !got.ack.ok) throw new Error('expected coral to be worn');
+    expect(got.command).toEqual({ verb: 'set_look', look: 'white', ground: '#ff7f50', colours: globe });
+    for (const colours of [null, 'coral', { ...globe, ink: 'black' }, { sea: '#ff7f50' }]) {
+      const no = planVerb(msg({ verb: 'set_look', look: 'white', colours }), true, ctx());
+      if (no.outcome !== 'refuse' || no.ack.ok) throw new Error('expected a refusal');
+      expect(no.ack.refused).toBe('invalid_look');
+    }
+  });
+
+  it('keeps the one colour that the eight were made of beside them, and never without them', () => {
+    const { globe } = OWN_ROWS.coral;
+    const worn = (more: Record<string, unknown>) => {
+      const got = planVerb(msg({ verb: 'set_look', look: 'white', ground: '#000000', ...more }), true, ctx());
+      return got.outcome === 'apply' ? got.command : got.outcome;
+    };
+    expect(worn({ colours: globe, colour: '#ff7f50' })).toEqual({ verb: 'set_look', look: 'white', ground: '#000000', colours: globe, colour: '#ff7f50' });
+    expect(worn({ colours: globe, colour: 'coral' })).toEqual({ verb: 'set_look', look: 'white', ground: '#000000', colours: globe });
+    expect(worn({ colour: '#ff7f50' })).toEqual({ verb: 'set_look', look: 'white', ground: '#000000' });
+  });
+
+  it('refuses by name a look that is not in the table, the hologram too', () => {
+    for (const look of [undefined, null, 1, '', 'Blue', 'hologram', 'toString']) {
+      const got = planVerb(msg({ verb: 'set_look', look, ground: '#080a14' }), true, ctx());
+      if (got.outcome !== 'refuse' || got.ack.ok) throw new Error(`expected ${String(look)} to be refused`);
+      expect(got.ack.refused).toBe('invalid_look');
+      expect(got.ack.detail).toContain(`got ${String(look)}`);
+      expect(got.deliverAck).toBe(true);
+    }
+  });
+
+  it('refuses a ground that is no #rrggbb', () => {
+    for (const ground of [null, '', 'white', '#fff', '#12345g', '#1234567', 0, 'url(x)']) {
+      const got = planVerb(msg({ verb: 'set_look', look: 'white', ground }), true, ctx());
+      if (got.outcome !== 'refuse' || got.ack.ok) throw new Error(`expected ${String(ground)} to be refused`);
+      expect(got.ack.refused).toBe('invalid_look');
+      expect(got.ack.detail).toContain('#rrggbb');
+    }
+  });
+
+  it('is refused from a stranger, and never acked', () => {
+    const got = planVerb(msg({ verb: 'set_look', look: 'white' }), false, ctx());
+    if (got.outcome !== 'refuse' || got.ack.ok) throw new Error('expected a refusal');
+    expect(got.deliverAck).toBe(false);
+    expect(got.ack.refused).toBe('origin_not_allowed');
   });
 });
 
@@ -1256,6 +1434,14 @@ describe('the door says when the globe is ready (Dec 3 ride, G1 on a fresh page)
     const { win, parent } = framed();
     announceDoorReady(win, { allowedOrigins: [PARENT], search: '?layers=cctv' });
     expect(parent.postMessage).not.toHaveBeenCalled();
+  });
+
+  it('tells its parent which tag he chose, by the pin\'s id alone, and nobody when the door is shut', () => {
+    const { win, parent } = framed();
+    announcePicked(win, { allowedOrigins: [PARENT], search: '?layers=cctv' }, 'his-list-2');
+    expect(parent.postMessage).not.toHaveBeenCalled();
+    announcePicked(win, { allowedOrigins: [PARENT], search: '?control=1' }, 'his-list-2');
+    expect(parent.postMessage.mock.calls).toEqual([[{ v: PROTOCOL, picked: 'his-list-2' }, PARENT]]);
   });
 
   it('says nothing when it is not framed', () => {

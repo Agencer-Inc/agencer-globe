@@ -222,11 +222,9 @@ async function fetchFlights(signal: AbortSignal): Promise<EarthItem[]> {
 /**
  * Power stations, via this app's OWN /api/power-plants route.
  *
- * THE LICENCE FOR THIS DATA HAS NOT BEEN READ. The catalogue row says so in its
- * own licence field, and the query door carries that sentence verbatim onto
- * every answer, so nobody consuming this layer can miss it. Reading the terms is
- * 313-24 and it has not happened; this exists so the shape of the thing can be
- * seen working first.
+ * THIS DATA STANDS UNDER CC BY 4.0. The catalogue row says so in its own licence
+ * field, and the query door carries that sentence verbatim onto every answer,
+ * so nobody consuming this layer can miss it.
  *
  * That route is the single owner of the upstream (Law 19): it holds the ~12MB
  * CSV read, the parse and the day-long cache, none of which should exist twice.

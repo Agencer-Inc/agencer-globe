@@ -17,6 +17,8 @@
  * that never mount a component.
  */
 
+import type { InView } from './in-view';
+
 export interface ProbeSourceState {
   state: string;
   rows?: number;
@@ -61,6 +63,10 @@ export interface PaneSnapshot {
     theme: string;
     terrainFocus: number;
     terrainStatus: string;
+    /** The look of the app that the globe wears, and the colour that it wears alone; null on the page of its own. */
+    look: { name: string; colour?: string } | null;
+    /** How many rows of each layer that is on stand in view, and where that was counted (lib/in-view.ts); null before the map has settled once. */
+    inView: InView | null;
   };
   shapes: {
     drawn: { id: string; name: string; kind: string }[];

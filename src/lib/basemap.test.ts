@@ -3,7 +3,8 @@ import { featureFilter, validateStyleMin } from '@maplibre/maplibre-gl-style-spe
 import type { StyleSpecification } from 'maplibre-gl';
 import cartoCopy from '../../public/dark-matter-style.json';
 import { config } from '../middleware';
-import { BASEMAP_FILES, BASEMAP_FLOOR, basemapNetwork, basemapStyle, composeBasemap, handOverToCarto } from './basemap';
+import { BASEMAP_FILES, BASEMAP_FLOOR, basemapNetwork, basemapSource, basemapStyle, composeBasemap, handOverToCarto } from './basemap';
+import { LOOKS, lookFromAddress, mix } from './look';
 import { PACK_FILES } from '../../tools/prepare-basemap.mjs';
 
 /**
@@ -141,6 +142,56 @@ describe('the composed style', () => {
     const paints = (z: number, view: number) => filter({ zoom: view }, { type: 3, properties: { z }, geometry: [] } as never);
     expect([4, 5, 8, 18, 19].map((view) => paints(8, view))).toEqual([false, true, true, true, false]);
     expect([paints(12, 8), paints(6, 17), paints(14, 16)]).toEqual([false, false, true]);
+  });
+});
+
+describe('the base map in a look of the table', () => {
+  type Painted = Layer & { id: string; paint?: Record<string, unknown> };
+  const worn = (search: string, network = true) => composeBasemap(CARTO, { network, origin: ORIGIN, worn: lookFromAddress(search).worn });
+  const paintOf = (style: StyleSpecification, id: string) => (style.layers as Painted[]).find((l) => l.id === id)?.paint ?? {};
+
+  it.each(Object.entries(LOOKS))('%s: sea, land, coast, borders and names take the row, in the pack\'s map and in CARTO\'s', (name, row) => {
+    const style = worn(`?look=${name}`);
+    const border = row.paper ? mix(row.land, row.border, 0.34) : row.border;
+    expect(paintOf(style, 'bm-water')).toEqual({ 'background-color': row.sea });
+    expect(paintOf(style, 'bm-land')).toEqual({ 'fill-color': row.land, 'fill-outline-color': row.coast });
+    expect(paintOf(style, 'bm-lakes')).toEqual({ 'fill-color': row.sea, 'fill-outline-color': row.coast });
+    expect(paintOf(style, 'bm-borders')['line-color']).toBe(border);
+    expect(paintOf(style, 'bm-country-label')).toMatchObject({ 'text-color': row.ink, 'text-halo-color': row.land });
+    expect(paintOf(style, 'background')['fill-color']).toBe(row.land);
+    expect(paintOf(style, 'water')).toMatchObject({ 'fill-color': row.sea, 'fill-outline-color': row.coast });
+    expect(paintOf(style, 'boundary_country_inner')['line-color']).toBe(border);
+    expect(paintOf(style, 'watername_sea')).toMatchObject({ 'text-color': row.ink, 'text-halo-color': row.sea });
+    expect(validateStyleMin(style)).toEqual([]);
+  });
+
+  it('leaves no colour of the dark map: every colour of every layer is one of the row\'s, or clear', () => {
+    const row = LOOKS.white;
+    const ours = new Set<unknown>([row.sea, row.land, row.border, row.coast, row.ink, mix(row.land, row.border, 0.45), 'transparent']);
+    // CARTO's icons are taken out of the composed style, so their colour paints nothing.
+    const others = (worn('?look=white').layers as Painted[]).flatMap((l) =>
+      Object.entries(l.paint ?? {}).filter(([k, v]) => k.endsWith('-color') && k !== 'icon-color' && !ours.has(v)).map(([k, v]) => `${l.id} ${k} ${JSON.stringify(v)}`));
+    expect(others).toEqual([]);
+    expect(paintOf(worn('?look=white'), 'water_shadow')['fill-color']).toBe('transparent');
+  });
+
+  it('turns to another look at once, with no fade; the page without a look keeps the map\'s own', () => {
+    expect(worn('?look=white').transition).toEqual({ duration: 0, delay: 0 });
+    expect(composeBasemap(CARTO, { network: true, origin: ORIGIN })).not.toHaveProperty('transition');
+  });
+
+  it('changes colours only: with them set aside, the style is the one the page has without a look', () => {
+    const plain = ({ transition: _fade, ...style }: StyleSpecification) => ({
+      ...style,
+      layers: (style.layers as Painted[]).map((l) => ({ ...l, paint: Object.fromEntries(Object.entries(l.paint ?? {}).filter(([k]) => !k.endsWith('-color'))) })),
+    });
+    for (const network of [true, false]) expect(plain(worn('?look=blue', network))).toEqual(plain(composeBasemap(CARTO, { network, origin: ORIGIN })));
+  });
+
+  it('is read from the page\'s address; without a look, the hologram included, the style is as it was', () => {
+    expect(basemapStyle('?look=dark', ORIGIN)).toEqual(worn('?look=dark'));
+    const asItWas = composeBasemap(CARTO, { network: true, origin: ORIGIN });
+    for (const search of ['', '?look=', '?look=hologram', '?ground=%23ffffff']) expect(basemapStyle(search, ORIGIN), search).toEqual(asItWas);
   });
 });
 
@@ -318,6 +369,14 @@ describe('the address word', () => {
     expect(basemapNetwork('?control=1&tiles=local')).toBe(false);
     expect(basemapNetwork('?tiles=lcoal')).toBe(false);
     expect(basemapNetwork('?tiles=')).toBe(false);
+  });
+
+  it('names whose map it is: CARTO in its own words, the pack alone, the satellite', () => {
+    expect(basemapSource('?menus=none', false)).toBe('© CARTO, © OpenStreetMap contributors');
+    expect(basemapSource('?tiles=local', false)).toBe('Natural Earth');
+    // LOCAL ONLY leaves the satellite out, so it names no one it does not show.
+    expect(basemapSource('?tiles=local', true)).toBe('Natural Earth');
+    expect(basemapSource('', true)).toBe('Esri World Imagery');
   });
 
   it('is what the page\'s own entry reads', () => {

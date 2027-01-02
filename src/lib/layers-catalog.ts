@@ -171,6 +171,8 @@ export interface OsirisRow extends CatalogRow {
    * only, and null when it needs none. /api/earth/catalog serves whether one is needed, never this.
    */
   credentialEnv: string | null;
+  /** The credit that this source asks for, in the few words that stand in the map's line of sources while the layer is on. */
+  credit?: string;
   /**
    * The app route this layer's rows come from, when the generic path fetches
    * it. Absent means page.tsx still fetches it in its own hand-written branch.
@@ -422,8 +424,8 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   {
     id: 'maritime', kind: 'osiris', doorKey: 'maritime', status: 'live',
     name: 'Ships and ports', credentialEnv: 'AIS_API_KEY',
-    words: 'Vessels under way, drawn together with the world major ports and chokepoints.',
-    source: 'aisstream.io for the vessels. The ports and chokepoints are NOT a feed: they are a hand-written constant in this repo (api/maritime/route.ts:9) with no upstream and no licence on any row.',
+    words: 'The great sea lanes of the world drawn together with the ports and the narrow straits that they join. Ships under way need a key.',
+    source: 'aisstream.io for the vessels. The ports and chokepoints are NOT a feed: they are a hand-written constant in this repo (api/maritime/route.ts:9) with no upstream and no licence on any row. The sea lanes are no feed either: public/data/sea-lanes.json, each one worked out round the land from port to port (src/lib/sea-lanes.ts). No line is the track of a ship.',
     cadence: 'Once when the layer opens, then every 10 seconds (page.tsx:842).',
     licence: LICENCE_NOT_READ, sourceUrl: 'https://aisstream.io/',
   },
@@ -544,19 +546,11 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     /**
-     * PROTOTYPE ROW. THE LICENCE HAS NOT BEEN READ.
-     *
-     * The licence text below is carried VERBATIM from the row this graduated
-     * from (source-catalog.ts), unchanged, and it still says NOT READ — because
-     * it still has not been. This row is live so the fetcher can run and the
-     * thing can be seen working; that is a prototyping decision taken
-     * deliberately and recorded here rather than laundered into a green field.
-     *
-     * The query door reads licence verbatim onto every answer (query.ts:31-33),
-     * so every consumer of this layer is told, in the answer itself, that the
-     * terms are unread. Nothing about this row should ship to anyone outside
-     * this prototype until 313-24 reads the publisher's terms and replaces the
-     * sentence below with what they actually say.
+     * THE LICENCE HAS BEEN READ (Dec 30 2026; 313-24 asked for it): the
+     * publisher's README gives this data under CC BY 4.0, which asks for a
+     * credit. So the row has one, and it stands on the globe while the layer
+     * is on. The query door still carries the licence field verbatim onto every
+     * answer (query.ts:31-33).
      *
      * WHAT IS ACTUALLY FETCHED. The WRI Global Power Plant Database, which the
      * original row already named as the fallback. GEM publishes its integrated
@@ -567,7 +561,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
      * misattribute every plant on the map.
      */
     id: 'power_plants', kind: 'osiris', doorKey: 'power_plants', status: 'live',
-    name: 'Power plants', credentialEnv: null,
+    name: 'Power plants', credentialEnv: null, credit: 'Power plants: WRI, CC BY 4.0',
     /**
      * THE FIRST LAYER ON THE GENERIC PAINT PATH. It has no hand-written branch
      * in page.tsx and no hand-written addLayer in OsirisMap: the two fields
@@ -617,7 +611,7 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
     words: 'Electricity generating stations worldwide, with their fuel type and capacity.',
     source: 'The World Resources Institute Global Power Plant Database, read as the published CSV. This is the fallback the 313-22 row already named. The Global Energy Monitor integrated power tracker remains the preferred upstream, but it publishes spreadsheet releases rather than a fetchable feed.',
     cadence: 'The published database is a versioned release, not a feed. This server re-reads it once a day, which is far more often than it changes.',
-    licence: 'NOT READ. GEM states its terms on its own site and they must be read before any of this data lands; that is row 313-24 and it has not happened. The WRI fallback is published separately with its own terms, also unread here.',
+    licence: 'Creative Commons Attribution 4.0 International (CC BY 4.0), as the README of github.com/wri/global-power-plant-database states it for release 1.3.0, read on Dec 30 2026. No data of GEM is in it, and the terms of GEM have not been read.',
     sourceUrl: 'https://raw.githubusercontent.com/wri/global-power-plant-database/master/output_database/global_power_plant_database.csv',
   },
   {
@@ -657,34 +651,34 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   {
     id: 'sdk_sea', kind: 'osiris', doorKey: 'sdk_sea', status: 'render_only',
     name: 'Sea mesh', credentialEnv: null,
-    words: 'Draws the sea domain of the intelligence-fusion mesh as lines between vessels.',
-    source: 'No source of its own. It derives from the maritime layer that is already loaded (page.tsx:928 onward) and draws lines only, deliberately not duplicating the markers.',
-    cadence: 'Redrawn whenever the maritime data underneath it changes.',
-    licence: 'Inherits the maritime layer terms. Nothing new is fetched.',
+    words: 'Draws the submarine cables once more, and no line between vessels.',
+    source: 'No source of its own. The one effect that reads it (OsirisMap.tsx, "Lattice Sensor Mesh") draws the cables of the layer `cables`. No code makes a line between two vessels.',
+    cadence: 'Drawn once, when the cables are loaded.',
+    licence: 'Inherits what the cables stand under. Nothing new is fetched.',
     sourceUrl: null,
   },
   {
-    id: 'sdk_air', kind: 'osiris', doorKey: 'sdk_air', status: 'render_only',
+    id: 'sdk_air', kind: 'osiris', doorKey: 'sdk_air', status: 'dead',
     name: 'Air mesh', credentialEnv: null,
-    words: 'Draws the air domain of the same mesh from flights already on the map.',
-    source: 'No source of its own. It samples the flight layers already loaded (page.tsx:928 onward) and draws lines only. The layer panel has no toggle for it.',
-    cadence: 'Redrawn whenever the flight data underneath it changes.',
-    licence: 'Inherits the ADS-B terms. Nothing new is fetched.',
+    words: 'Lines between planes, named in the app and never made by anything.',
+    source: 'None. OsirisMap.tsx shows and hides three line layers for it, and no code ever puts a line in them. The door accepts this layer and the layer panel has no toggle for it.',
+    cadence: 'Never. Nothing is made for it.',
+    licence: 'None to record. No data has ever reached this layer.',
     sourceUrl: null,
   },
   {
-    id: 'sdk_naval', kind: 'osiris', doorKey: 'sdk_naval', status: 'render_only',
+    id: 'sdk_naval', kind: 'osiris', doorKey: 'sdk_naval', status: 'dead',
     name: 'Naval mesh', credentialEnv: null,
-    words: 'Draws the naval domain of the same mesh from vessels already on the map.',
-    source: 'No source of its own. It derives from the maritime layer already loaded (page.tsx:928 onward) and draws lines only. The layer panel has no toggle for it.',
-    cadence: 'Redrawn whenever the maritime data underneath it changes.',
-    licence: 'Inherits the maritime layer terms. Nothing new is fetched.',
+    words: 'Lines between navy ships, named in the app and never made by anything.',
+    source: 'None. OsirisMap.tsx shows and hides three line layers for it, and no code ever puts a line in them. The door accepts this layer and the layer panel has no toggle for it.',
+    cadence: 'Never. Nothing is made for it.',
+    licence: 'None to record. No data has ever reached this layer.',
     sourceUrl: null,
   },
   {
     id: 'terrain_3d', kind: 'osiris', doorKey: 'terrain_3d', status: 'render_only',
     name: '3D buildings', credentialEnv: null,
-    words: 'Extrudes building footprints into blocks once you are zoomed in past 14.5.',
+    words: 'Extrudes building footprints into blocks once you are zoomed in past 14.5. On a page without menus the camera goes down to them by itself where the view is one town.',
     source: 'No data layer of its own. It switches on building extrusion in the basemap style, declared with an empty dataKey at LayerPanel.tsx:145.',
     cadence: 'Redrawn as you move the camera. Nothing is polled.',
     licence: 'Carried by whatever basemap style is configured, not by this layer.',
@@ -692,8 +686,8 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   },
   {
     id: 'terrain_elevation', kind: 'osiris', doorKey: 'terrain_elevation', status: 'live',
-    name: '3D terrain', credentialEnv: null,
-    words: 'Raises mountains into real relief using elevation tiles, near the camera only.',
+    name: '3D terrain', credentialEnv: null, credit: 'Terrain: Tilezen Joerd',
+    words: 'Tints the land by its height at every zoom, and raises mountains into real relief near the camera.',
     source: 'Terrarium elevation tiles from the AWS elevation-tiles-prod bucket (terrain-tiles.ts:6). The app already surfaces the credits link in the layer panel.',
     cadence: 'Tiles are fetched and cached as you move, only after the camera stops.',
     licence: 'The Tilezen Joerd attribution page states the terms, and map-terrain.ts:55 links it in the UI.',
@@ -867,6 +861,10 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
 const OSIRIS_BY_ID: ReadonlyMap<string, OsirisRow> = new Map(
   OSIRIS_LAYERS.map(row => [row.id, row]),
 );
+
+/** The credits that the sources of the layers that are on ask for, in the order of the catalogue. */
+export const creditsOn = (active: Readonly<Record<string, boolean>>): string[] =>
+  OSIRIS_LAYERS.flatMap((row) => (active[row.id] && row.credit !== undefined ? [row.credit] : []));
 
 export function osirisLayer(id: string): OsirisRow | undefined {
   return OSIRIS_BY_ID.get(id);

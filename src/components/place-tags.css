@@ -1,0 +1,49 @@
+/* PLACES TO CHOOSE FROM, AS TAGS ON THE MAP (lib/place-tags.ts). The map moves the element itself, so what moves here
+   are the parts inside of it. The colours are those of a price tag on any map: white, and gold for the open one; a look
+   without colour and one on paper have their own. */
+.place-tag, .place-tag-pole {
+  --tag: #FFFFFF; --tag-ink: #15181E; --tag-quiet: #E7EBF2; --tag-over: #FFF3D2; --tag-open: #FFD678; --tag-open-ink: #2A1C00; --tag-line: transparent; --tag-shade: 0 2px 10px rgba(0, 0, 0, .38);
+  pointer-events: none;
+}
+html:is([data-look="wmono"], [data-look="dmono"]) :is(.place-tag, .place-tag-pole) { --tag-quiet: #E4E4E6; --tag-over: #EDEDEF; --tag-open: #0E0E10; --tag-open-ink: #FFFFFF; --tag-line: rgba(255, 255, 255, .85); }
+html:is([data-look="wpaper"], [data-look="dpaper"]) :is(.place-tag, .place-tag-pole) { --tag: #F3F0E7; --tag-ink: #2B2925; --tag-quiet: #E2DDCF; --tag-over: #EAE5D8; --tag-open: #2B2925; --tag-open-ink: #F3F0E7; --tag-line: #2B2925; --tag-shade: none; }
+html[data-look="dpaper"] .place-tag { --tag-line: #D3CDBF; }
+
+.place-tag-box {
+  appearance: none; pointer-events: auto; cursor: pointer; box-sizing: border-box; margin: 0; border: 1px solid var(--tag-line); border-radius: 15px;
+  display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px 0 6px; white-space: nowrap;
+  background: var(--tag); color: var(--tag-ink); box-shadow: var(--tag-shade); translate: var(--aside, 0) calc(-1 * var(--up, 16px));
+  font: 700 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; transition: background-color .15s, translate .22s ease-out;
+}
+.place-tag-box:hover { background: var(--tag-over); }
+.place-tag-box:focus-visible { outline: 2px solid #4D90FE; outline-offset: 2px; }
+.place-tag-n { flex: none; display: grid; place-items: center; min-width: 19px; height: 19px; border-radius: 10px; background: var(--tag-quiet); color: #4B5565; font-size: 11px; }
+.place-tag-n:empty { display: none; }
+.place-tag-n:empty + .place-tag-short { padding-left: 6px; }
+.place-tag-short { max-width: 190px; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
+.place-tag-name, .place-tag-under, .place-tag-go { display: none; }
+
+/* The open one: its name, what is known of it, and that a page stands behind it. */
+.is-open > .place-tag-box { display: grid; grid-template-columns: auto auto; column-gap: 14px; row-gap: 4px; height: auto; padding: 10px 15px; border-radius: 14px; background: var(--tag-open); color: var(--tag-open-ink); text-align: left; }
+.is-open .place-tag-n, .is-open .place-tag-short { display: none; }
+.is-open .place-tag-name { display: block; max-width: 280px; overflow: hidden; text-overflow: ellipsis; font-size: 16px; line-height: 1.25; }
+.is-open .place-tag-under { display: block; grid-column: 1; font-size: 13px; font-weight: 500; line-height: 1.3; opacity: .82; }
+.is-open .place-tag-under:empty { display: none; }
+.is-open .place-tag-go:not([hidden]) { display: block; grid-column: 2; grid-row: 1 / span 2; align-self: center; font-style: normal; font-size: 18px; font-weight: 600; line-height: 1; }
+
+/* No room: its number alone. */
+.is-small > .place-tag-box { padding: 0; width: 22px; height: 22px; justify-content: center; border-radius: 11px; }
+.is-small .place-tag-short { display: none; }
+.is-small .place-tag-n { background: none; color: var(--tag-ink); }
+
+/* The pole stands on the place, or hangs from it; the foot is the place. */
+.place-tag-pole { width: 0; height: 0; }
+.place-tag-pole > i { position: absolute; left: -1px; bottom: 0; width: 2px; height: var(--long, 16px); background: var(--tag); box-shadow: 0 0 0 1px rgba(0, 0, 0, .28); transition: height .22s ease-out; }
+.place-tag-pole.is-under > i { bottom: auto; top: 0; }
+.place-tag-pole::after { content: ""; position: absolute; left: -4.5px; top: -4.5px; width: 9px; height: 9px; border-radius: 50%; background: var(--tag); box-shadow: 0 0 0 1.5px rgba(0, 0, 0, .42); }
+.place-tag-pole.is-open > i, .place-tag-pole.is-open::after { background: var(--tag-open); }
+
+.place-tag-box, .place-tag-pole > i, .place-tag-pole::after { animation: place-tag-comes .38s cubic-bezier(.2, .9, .3, 1) both; animation-delay: calc(var(--turn, 0) * 60ms); }
+@keyframes place-tag-comes { from { opacity: 0; scale: .7; } }
+.maplibregl-marker-covered > .place-tag-box { pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .place-tag-box, .place-tag-pole > i, .place-tag-pole::after { animation: none; transition: none; } }

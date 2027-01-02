@@ -515,6 +515,26 @@ main[data-chrome="hidden"] > *:not([data-chrome-keep]) { display: none !importan
    framework script; hiding a script changes nothing. */
 body[data-chrome="hidden"] > *:not(main) { display: none !important; }
 
+/* ── A PAGE WITHOUT MENUS (?menus=none) ──
+   React takes the toggle out once it has read the address; the served page still
+   holds it, so it is hidden from the first paint on (lib/look.ts, EARLY_LOOK). */
+html[data-menus="none"] main > button { display: none !important; }
+
+/* ── THE PAGE'S GROUND IN A LOOK OF THE TABLE ──
+   The globe stands on the very colour of the page that frames it, from the first
+   paint on (lib/look.ts, EARLY_LOOK), and changes with it at once: a slow fade
+   would show the frame as a box while it lasts. */
+html[data-look], html[data-look] body, html[data-look] main { background: var(--look-ground); transition: none; }
+
+/* A popup on a light look is light glass with dark words. One written in its own
+   style strings (OsirisMap.tsx) is turned by lib/data-ink.ts, dressPopup; the
+   generic one, and the close cross, take their colours from here. Paper has no
+   shadow. */
+html:is([data-look="white"], [data-look="wmono"], [data-look="wpaper"]) .maplibregl-popup-content { --text-primary: #15181E; --text-muted: #3A3E46; --gold-primary: #6E5912; --border-subtle: rgba(0, 0, 0, 0.12); }
+html:is([data-look="white"], [data-look="wmono"]) .gen-popup { background: rgba(251, 251, 249, 0.95); }
+html[data-look="wpaper"] .gen-popup { background: rgba(243, 240, 231, 0.95); }
+html:is([data-look="white"], [data-look="wmono"]) .maplibregl-popup-content > :is(.gen-popup, [style*="backdrop-filter"]) { box-shadow: 0 8px 28px rgba(21, 24, 30, 0.16); }
+
 /* ═══════════════════════════════════════════════════════════════
    RESPONSIVE BREAKPOINTS
    ═══════════════════════════════════════════════════════════════ */

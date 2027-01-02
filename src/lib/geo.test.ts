@@ -170,6 +170,16 @@ describe('rectToRing', () => {
   });
 });
 
+describe('a line that counts on over the date line', () => {
+  // The same three points, once inside 180 and once counted on.
+  const inside: LngLat[] = [[179, 10], [-179, 12], [-170, 14]];
+  const countedOn: LngLat[] = [[179, 10], [181, 12], [190, 14]];
+  it('has the length and the course of the same line inside 180', () => {
+    expect(pathLength(countedOn)).toBeCloseTo(pathLength(inside), 9);
+    expect(bearing(countedOn[0], countedOn[1])).toBeCloseTo(bearing(inside[0], inside[1]), 9);
+  });
+});
+
 describe('formatting', () => {
   it('switches units at sensible thresholds', () => {
     expect(formatDistance(0.42)).toBe('420 m');

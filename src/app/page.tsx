@@ -6,10 +6,14 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Layers, BarChart3, Newspaper, Search, X, Globe, MapPinned, Route, Radar, Satellite, Moon, ExternalLink, AlertTriangle, Activity, Database, Wifi, Play, Network, Crosshair, Bluetooth, Pentagon, Radio , PenLine, PanelsTopLeft } from 'lucide-react';
 import { type TerrainStatus } from '@/lib/map-terrain';
 import { loadCameraCatalog, mergeCameraCatalog } from '@/lib/camera-catalog';
-import { announceDoorReady, installControlDoor, parseAllowedOrigins, type Command as ControlCommand } from '@/lib/control-door';
+import { announceDoorReady, announcePicked, installControlDoor, parseAllowedOrigins, type Answer, type Command as ControlCommand, type DroppedPin } from '@/lib/control-door';
+import { keptStand } from '@/lib/kept-stand';
 import { type Bbox } from '@/lib/earth/places';
 import { DEFAULT_ACTIVE_LAYERS, genericLayers } from '@/lib/layers-catalog';
 import { buildPaneReport } from '@/lib/pane-state';
+import { inViewNow } from '@/lib/in-view';
+import { Asked, PATIENCE_MS, wholeEarth, type Camera } from '@/lib/go-see';
+import { mountainsOf } from '@/lib/high-ground';
 import {
   EMPTY_PARAMS, hasScope, paramsKey, paramsQuery, type LayerParams, type ProbeSourceStatus,
 } from '@/lib/probe/params';
@@ -25,7 +29,7 @@ import type { LiveDetection } from '@/lib/malware-intel';
 import ScaleBar from '@/components/ScaleBar';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import { applySettings, loadSavedSettings } from '@/lib/style-tokens';
-import { lookFromAddress, type Look } from '@/lib/look';
+import { lookFromAddress, menusOff, wearing, type Look } from '@/lib/look';
 import SharePanel from '@/components/SharePanel';
 import ViewPresets from '@/components/ViewPresets';
 import KeyboardShortcuts from '@/components/KeyboardShortcuts';
@@ -46,7 +50,7 @@ const DrawHud = dynamic(() => import('@/components/DrawHud'), { ssr: false });
 import { toShape, toDrawResult, queryRing, type DrawMode, type DrawnShape, type DrawProgress, type DrawResult } from '@/lib/draw';
 import { selectInPolygon } from '@/lib/aoi';
 import { diffSweep, appendEvents, type WatchBaseline, type WatchEvent } from '@/lib/watch';
-import { STORAGE_KEY, serializeShapes, deserializeShapes, shapesToGeoJSON, downloadFile } from '@/lib/aoi-export';
+import { STORAGE_KEY, serializeShapes, deserializeShapes, shapeStore, shapesToGeoJSON, downloadFile } from '@/lib/aoi-export';
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(false);
   useEffect(() => {
@@ -147,7 +151,7 @@ export default function Dashboard() {
 
   const [backendStatus, setBackendStatus] = useState<'connecting' | 'connected' | 'error'>('connecting');
   const [mapView, setMapView] = useState({ zoom: 1.8, latitude: 20 });
-  const [flyToLocation, setFlyToLocation] = useState<{ lat: number; lng: number; zoom?: number; ts: number } | null>(null);
+  const [flyToLocation, setFlyToLocation] = useState<{ lat: number; lng: number; zoom?: number; pitch?: number; ts: number } | null>(null);
   /* A box, not a point. `ts` for the same reason flyToLocation carries one:
      asking for the SAME frame twice must move the camera twice, and without a
      changing field the effect below would see an identical object and skip. */
@@ -300,6 +304,15 @@ export default function Dashboard() {
   const [osirisTheme, setOsirisTheme] = useState<'core'|'ghost'>('core');
   // The server cannot see the address, so the first render is the default look on both sides.
   const [look, setLook] = useState<Look>(() => lookFromAddress(''));
+  // `?menus=none`, read with the look. Unlike the chrome switch it is no state of the page: nothing brings the menus back.
+  const [noMenus, setNoMenus] = useState(false);
+
+  // What EARLY_LOOK wrote before React woke, kept in step with the look worn now.
+  useEffect(() => {
+    if (!look.worn) return;
+    document.documentElement.dataset.look = look.worn.name;
+    document.documentElement.style.setProperty('--look-ground', look.worn.ground);
+  }, [look]);
 
   useEffect(() => {
     document.body.className = osirisTheme === 'core' ? '' : `theme-${osirisTheme}`;
@@ -331,6 +344,7 @@ export default function Dashboard() {
      one by making this effect run again, rather than by a second code path that
      builds the body differently and could drift from the one above. */
   const [reportNonce, setReportNonce] = useState(0);
+  const [pictureAsk, setPictureAsk] = useState<{ answer: Answer } | null>(null);
   const [openFeature, setOpenFeature] = useState<{ layer: string; id: string; ts: number } | null>(null);
   const [selectedFeature, setSelectedFeature] = useState<
     { layer: string; id: string; label: string; lat: number; lng: number } | null
@@ -393,13 +407,16 @@ export default function Dashboard() {
     // Restore active layers from URL if present
     const p = new URLSearchParams(window.location.search);
     setLook(lookFromAddress(window.location.search));
+    setNoMenus(menusOff(window.location.search));
     /* The chrome is the one piece of view state a reload must not silently
        reverse: a person who opened the panels and hit F5 asked for them. Read
        as a TRUTHY value rather than presence, for the reason the control flag's
        own comment records (control-door.ts:172-200) — `?chrome=0` has to mean
        off, or the only way back to a clean page is editing the address bar. */
     const chrome = p.get('chrome');
-    if (chrome !== null) setChromeVisible(chrome !== '' && chrome !== '0' && chrome !== 'false');
+    if (chrome !== null && !menusOff(window.location.search)) setChromeVisible(chrome !== '' && chrome !== '0' && chrome !== 'false');
+    // The night's shade is the one layer that is on by itself: a page without menus shows it once it is asked for.
+    if (menusOff(window.location.search)) setActiveLayers(prev => ({ ...prev, day_night: false }));
     const layers = p.get('layers');
     if (layers) {
       const active = layers.split(',');
@@ -468,6 +485,10 @@ export default function Dashboard() {
   /* Set once the camera catalogue stops growing. Until then a missing id means
      "not here yet", not "does not exist". */
   const camerasSettled = useRef(false);
+  /* When the door took its last order. Whoever sent it asks at once what stands in view, so the report behind an order waits only for the rest of that order. */
+  const orderedAt = useRef(0);
+  /* The thing that the door's last order asked to see, until its camera is settled (lib/go-see.ts). */
+  const asked = useRef(new Asked());
 
   /* The globe is ready for the parent's verbs once the map has settled, not
      when the door is installed (Dec 3 ride, G1 on a fresh page): the parent
@@ -476,10 +497,18 @@ export default function Dashboard() {
     announceDoorReady(window, { allowedOrigins: parseAllowedOrigins(process.env.NEXT_PUBLIC_CONTROL_ORIGINS) });
   }, []);
 
+  /* He clicked the open tag of a pin. The page behind it is the parent's. */
+  const tellPicked = useCallback((pinId: string) => {
+    announcePicked(window, { allowedOrigins: parseAllowedOrigins(process.env.NEXT_PUBLIC_CONTROL_ORIGINS) }, pinId);
+  }, []);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     return installControlDoor(window, {
       allowedOrigins: parseAllowedOrigins(process.env.NEXT_PUBLIC_CONTROL_ORIGINS),
+      // A page of the globe that goes on where the one before it stood (lib/kept-stand.ts).
+      first: keptStand().began?.orders,
+      taken: command => keptStand().taken(command),
       readContext: () => {
         const cameras = dataRef.current?.cameras as Array<{ id: string | number }> | undefined;
         return {
@@ -497,11 +526,19 @@ export default function Dashboard() {
             : null,
           // The pins held now, read off the same store the drop writes.
           pinIds: new Set<string>(dataRef.current?.droppedPins instanceof Map ? dataRef.current.droppedPins.keys() : []),
+          menusOff: menusOff(window.location.search),
         };
       },
-      apply: (command: ControlCommand) => {
+      apply: (command: ControlCommand, answer?: Answer) => {
+        orderedAt.current = Date.now();
         switch (command.verb) {
+          case 'picture':
+            if (answer) setPictureAsk({ answer });
+            break;
           case 'set_layers':
+            asked.current.layers(command.on, Date.now());
+            // Rows that come bit by bit are looked at once more when they have had their time.
+            setTimeout(() => setReportNonce(n => n + 1), PATIENCE_MS);
             setActiveLayers(prev => {
               const next = { ...prev };
               for (const id of command.on) (next as Record<string, boolean>)[id] = true;
@@ -510,15 +547,20 @@ export default function Dashboard() {
             });
             break;
           case 'fly_to':
+            asked.current.camera();
             setFlyToLocation({ lat: command.lat, lng: command.lng, zoom: command.zoom, ts: Date.now() });
             break;
           case 'fit_bounds':
+            asked.current.camera(command.bbox);
             setFitBounds({ bbox: command.bbox, padding: command.padding, maxZoom: command.maxZoom, ts: Date.now() });
             break;
           case 'set_basemap':
             // The same setter the MAP / SAT buttons call (:1259-1260), so a
             // brain-driven change and a hand-driven one are one path.
             setMapStyle(command.style);
+            break;
+          case 'set_look':
+            setLook(wearing(command.look, command.ground, command.colours, command.colour));
             break;
           case 'set_chrome':
             setChromeVisible(command.visible);
@@ -590,6 +632,7 @@ export default function Dashboard() {
               | { lat?: number; lng?: number }
               | undefined;
             if (!camera) return;
+            asked.current.camera();
             setActiveCamera({ ...camera, type: 'cctv' });
             /* Clicking a camera on the map also flies to it (OsirisMap.tsx:973),
                so the verb does too rather than inventing a second behaviour. */
@@ -609,11 +652,9 @@ export default function Dashboard() {
                re-drop replaces the pin and makes it the newest, and a Map is not an
                array, so the entity count does not take pins for live rows. */
             const held = dataRef.current?.droppedPins;
-            const pins = new Map<string, { id: string; lat: number; lng: number; label: string | null }>(
-              held instanceof Map ? held : [],
-            );
+            const pins = new Map<string, DroppedPin>(held instanceof Map ? held : []);
             pins.delete(command.pinId);
-            pins.set(command.pinId, { id: command.pinId, lat: command.lat, lng: command.lng, label: command.label });
+            pins.set(command.pinId, { id: command.pinId, lat: command.lat, lng: command.lng, label: command.label, ...(command.tag === undefined ? {} : { tag: command.tag }) });
             dataRef.current = { ...dataRef.current, droppedPins: pins };
             setDataVersion(v => v + 1);
             break;
@@ -637,6 +678,7 @@ export default function Dashboard() {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (['INPUT', 'TEXTAREA'].includes((e.target as Element)?.tagName)) return;
+      const menus = !menusOff(window.location.search);
       if (e.key === 'f' && !e.ctrlKey) {
         if (document.fullscreenElement) document.exitFullscreen();
         else document.documentElement.requestFullscreen();
@@ -647,17 +689,17 @@ export default function Dashboard() {
          is worse than one that does the obvious thing. The rail's own boolean
          is gone with it: it could only ever be true once the chrome was up, and
          a state with one reachable value is the showScmPanel mistake again. */
-      if (e.key === 'l') setChromeVisible(p => !p);
-      if (e.key === 'm') setShowMarkets(p => !p);
-      if (e.key === 'c') setShowScmPanel(p => !p);
-      if (e.key === 'i') setShowIntel(p => !p);
-      if (e.key === 's') { setShowDesktopSearch(p => !p); setShowIntel(false); setShowMarkets(false); setShowAlerts(false); setShowSpaceCam(false); }
+      if (menus && e.key === 'l') setChromeVisible(p => !p);
+      if (menus && e.key === 'm') setShowMarkets(p => !p);
+      if (menus && e.key === 'c') setShowScmPanel(p => !p);
+      if (menus && e.key === 'i') setShowIntel(p => !p);
+      if (menus && e.key === 's') { setShowDesktopSearch(p => !p); setShowIntel(false); setShowMarkets(false); setShowAlerts(false); setShowSpaceCam(false); }
       if (e.key === 'r' && !e.ctrlKey && !e.metaKey) setFlyToLocation({ lat: 20, lng: 0, zoom: 2.5, ts: Date.now() });
       if (e.key === 'g') {
         setActiveLayers(prev => ({ ...prev, terrain_elevation: false, terrain_3d: false }));
         setMapProjection(p => p === 'globe' ? 'mercator' : 'globe');
       }
-      if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
+      if (menus && (e.ctrlKey || e.metaKey) && e.key === 'f') {
         e.preventDefault();
         setShowDesktopSearch(true); setShowIntel(false); setShowMarkets(false); setShowAlerts(false); setShowSpaceCam(false);
       }
@@ -722,13 +764,13 @@ export default function Dashboard() {
   // operator will not trust the tool with.
   useEffect(() => {
     try {
-      const restored = deserializeShapes(localStorage.getItem(STORAGE_KEY));
+      const restored = deserializeShapes(shapeStore()?.getItem(STORAGE_KEY) ?? null);
       if (restored.length) setDrawnPolygons(restored);
     } catch { /* storage unavailable — start empty */ }
   }, []);
 
   useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEY, serializeShapes(drawnPolygons)); } catch { /* quota or private mode */ }
+    try { shapeStore()?.setItem(STORAGE_KEY, serializeShapes(drawnPolygons)); } catch { /* quota or private mode */ }
   }, [drawnPolygons]);
 
   // ── Tripwires ──
@@ -877,7 +919,7 @@ export default function Dashboard() {
     setDataVersion(v => v + 1);
   }, [flattenProbeRows]);
   useEffect(() => {
-    if (!activeLayers.cctv) return;
+    if (!activeLayers.cctv && !activeLayers.cctv_previews) return;
     return loadCameraCatalog(cameras => {
       dataRef.current = {
         ...dataRef.current,
@@ -892,7 +934,7 @@ export default function Dashboard() {
        contents alone, so without this the door calls a camera from a region
        that has not arrived yet unknown. */
     () => { camerasSettled.current = true; });
-  }, [activeLayers.cctv]);
+  }, [activeLayers.cctv, activeLayers.cctv_previews]);
 
   useEffect(() => {
 
@@ -1046,6 +1088,14 @@ export default function Dashboard() {
       fetchEndpoint('/api/maritime', d => ({ maritime_ports: d.ports, maritime_chokepoints: d.chokepoints, maritime_ships: d.ships }));
       layerFetchedRef.current.add('maritime');
     }
+    // The great sea lanes that join those ports: a file of this repo (public/data/sea-lanes.json), so nobody outside is asked.
+    if (activeLayers.maritime && !layerFetchedRef.current.has('sea_lanes')) {
+      layerFetchedRef.current.add('sea_lanes');
+      fetch('/data/sea-lanes.json').then(res => (res.ok ? res.json() : Promise.reject(new Error(String(res.status))))).then(lanes => {
+        dataRef.current = { ...dataRef.current, sea_lanes: lanes.features };
+        setDataVersion(v => v + 1);
+      }).catch(() => { layerFetchedRef.current.delete('sea_lanes'); console.warn('Sea lanes fetch failed'); });
+    }
     // Balloons
     if (activeLayers.balloons && !layerFetchedRef.current.has('balloons')) {
       fetchEndpoint('/api/balloons', d => ({ balloons: d.balloons }));
@@ -1078,7 +1128,7 @@ export default function Dashboard() {
     }
 
     // Submarine Cables
-    if (activeLayers.cables && !layerFetchedRef.current.has('cables')) {
+    if ((activeLayers.cables || activeLayers.sdk_sea) && !layerFetchedRef.current.has('cables')) {
       (async () => {
         try {
           const ts = Date.now();
@@ -1150,6 +1200,26 @@ export default function Dashboard() {
      still draw. */
   useEffect(() => {
     const report = setTimeout(() => {
+      const camera = mapCenter ? { lat: mapCenter.lat, lng: mapCenter.lng, zoom: mapView.zoom, ...(mapCenter.bounds ? { bounds: mapCenter.bounds } : {}) } : null;
+      const held = { active: activeLayers, data: dataRef.current ?? {}, camerasAreIn: camerasSettled.current, now: Date.now() };
+      /* Counted for the place that the last order goes to while its camera is
+         still under way: whoever asked must not wait out the flight to hear
+         that nothing of his layer stands there. */
+      const inView = inViewNow({
+        ...held, camera, size: { width: window.innerWidth, height: window.innerHeight },
+        order: (fitBounds?.ts ?? 0) > (flyToLocation?.ts ?? 0) ? fitBounds : flyToLocation,
+      });
+      const to = asked.current.next({ ...held, inView });
+      if (to !== null && inView !== null) {
+        const { turn } = asked.current, goes = (at: Camera) => setFlyToLocation({ ...at, ts: Date.now() });
+        // What stands on the whole earth is told by the report behind this one.
+        if (to !== 'heights' && 'zoom' in to) return goes(to);
+        void mountainsOf(to === 'heights' ? inView : to).then(at => {
+          if (asked.current.turn !== turn) return;
+          if (at !== null) goes(at);
+          else if (to === 'heights') goes(wholeEarth(inView));
+        });
+      }
       const counts: Record<string, number> = {};
       for (const row of genericLayers()) {
         const rows = dataRef.current?.[row.paint.dataKey];
@@ -1171,12 +1241,7 @@ export default function Dashboard() {
              (onViewStateChange), so both are settled values rather than
              per-drag-frame ones. Null until it has settled once, which is
              honest: before that there is no position. */
-          camera: mapCenter
-            ? {
-                lat: mapCenter.lat, lng: mapCenter.lng, zoom: mapView.zoom,
-                ...(mapCenter.bounds ? { bounds: mapCenter.bounds } : {}),
-              }
-            : null,
+          camera,
           chrome: {
             chromeVisible, showMarkets, showAlerts, showSpaceCam, showScmPanel,
             showIntel, showDrawing, showDesktopSearch, showDirections,
@@ -1185,6 +1250,8 @@ export default function Dashboard() {
           view: {
             projection: mapProjection, basemap: mapStyle, theme: osirisTheme,
             terrainFocus, terrainStatus,
+            look: look.worn ? { name: look.worn.name, ...(look.worn.colour ? { colour: look.worn.colour } : {}) } : null,
+            inView,
           },
           shapes: {
             drawn: [
@@ -1203,7 +1270,7 @@ export default function Dashboard() {
         })),
         keepalive: true,
       }).catch(() => { /* reporting is a courtesy; drawing is the job */ });
-    }, 400);
+    }, Date.now() - orderedAt.current < 1_000 ? 60 : 400);
 
     return () => clearTimeout(report);
   }, [
@@ -1212,7 +1279,7 @@ export default function Dashboard() {
     showScmPanel, showIntel, showDrawing, showDesktopSearch, showDirections,
     showRemote, showArcGIS, mobilePanel, isFullscreen, mapProjection, mapStyle,
     osirisTheme, terrainFocus, terrainStatus, drawnPolygons, selectedPolygon,
-    drawMode, activeCamera, reportNonce, selectedFeature,
+    drawMode, activeCamera, reportNonce, selectedFeature, look, flyToLocation, fitBounds,
   ]);
 
   // ── LAYER-AWARE POLLING — only poll data for active layers ──
@@ -1409,7 +1476,7 @@ export default function Dashboard() {
           Marked on the BUTTON and not on a wrapper: the rule in globals.css
           matches direct children of <main>, and a wrapper would be one more
           element to keep in step with this one. */}
-      <button
+      {!noMenus && <button
         // The hologram look leaves the mark off, so on the tube the toggle hides with
         // the panels; the L key or the door's set_chrome brings both back.
         data-chrome-keep={look.toggleKeep}
@@ -1423,7 +1490,7 @@ export default function Dashboard() {
                    hover:bg-[var(--hover-accent)] transition-colors pointer-events-auto"
       >
         {chromeVisible ? <X size={16} /> : <PanelsTopLeft size={16} />}
-      </button>
+      </button>}
 
       {/* ── MAP ── */}
       <ErrorBoundary name="Map">
@@ -1437,10 +1504,12 @@ export default function Dashboard() {
           terrainFocus={terrainFocus}
           terrainRetry={terrainRetry}
           onTerrainStatusChange={setTerrainStatus}
+          look={look}
+          pictureAsk={pictureAsk}
           mapStyle={mapStyle === 'satellite' ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}' : 'dark'} 
           onEntityClick={handleEntityClick} 
-          onMouseCoords={handleMouseCoords} 
-          onRightClick={handleRightClick} 
+          onMouseCoords={noMenus ? undefined : handleMouseCoords} 
+          onRightClick={noMenus ? undefined : handleRightClick} 
           onViewStateChange={setMapView} 
           flyToLocation={flyToLocation}
           fitBounds={fitBounds}
@@ -1452,6 +1521,7 @@ export default function Dashboard() {
           onMapCenter={setMapCenter}
           openFeature={openFeature}
           onFeatureOpen={setSelectedFeature}
+          onPinPicked={tellPicked}
           route={activeRoute}
           userLocation={
             navSession && navProgress
@@ -1459,7 +1529,7 @@ export default function Dashboard() {
               : liveLocation
           }
           followUser={followUser}
-          onFollowInterrupt={() => setFollowUser(false)}
+          onFollowInterrupt={() => { asked.current.camera(); setFollowUser(false); }}
           navigating={Boolean(navSession)}
           drawMode={drawMode}
           onDrawProgress={setDrawProgress}
@@ -1471,6 +1541,8 @@ export default function Dashboard() {
         />
       </ErrorBoundary>
 
+      {/* Everything from here down is menus: a page with ?menus=none holds none of it. */}
+      {!noMenus && <>
       {/* ── DIRECTIONS — opens beside the right-hand tool rail ── */}
       <div
         className="absolute top-3 z-[400] w-[min(92vw,372px)] pointer-events-auto"
@@ -2152,6 +2224,7 @@ export default function Dashboard() {
       <div className="desktop-only absolute bottom-[26px] right-5 z-[200] pointer-events-none text-[9px] font-mono text-[var(--text-muted)] opacity-50 tracking-widest" title="Press ? to see all keyboard shortcuts">
         Press <span className="text-[var(--gold-primary)] opacity-80">?</span> for shortcuts · <span className="text-[var(--gold-primary)] opacity-80">F</span> fullscreen · <span className="text-[var(--gold-primary)] opacity-80">R</span> reset view
       </div>
+      </>}
 
 
     </main>

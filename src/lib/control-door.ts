@@ -8,7 +8,9 @@
  * demand a fresh state report, and open a feature's popup. Every accepted verb
  * answers with an ack naming what changed; every rejected one answers with a
  * refusal named in words.
- * A thirteenth, drop_pin, puts a labelled pin at a coordinate.
+ * A thirteenth, drop_pin, puts a labelled pin at a coordinate, or a tag that he
+ * can click: which one he chose is told to the parent. A fourteenth,
+ * set_look, puts a look of the app on the globe that is already there.
  *
  * EVERY VERB HERE PERFORMS. None of them answers a question, and an ack says
  * what CHANGED rather than what is there — so "how far is that?" and "what is
@@ -21,11 +23,12 @@
  *   2. the sender's origin is on the allowlist (NEXT_PUBLIC_CONTROL_ORIGINS)
  *
  * Nothing here touches React or the DOM except installControlDoor, and nothing
- * here imports from next/server or node:*. Its only imports are geo.ts, draw.ts
- * and earth/places.ts, all three of which are pure and import nothing of their
- * own — so the draw verb validates against draw.ts's OWN minimums and fit_bounds
- * against the earth server's OWN box rules, rather than second copies of either,
- * and without dragging a server into the client bundle.
+ * here imports from next/server or node:*. Its only imports are geo.ts, draw.ts,
+ * look.ts and earth/places.ts, all four of which are pure and import nothing of
+ * their own — so the draw verb validates against draw.ts's OWN minimums,
+ * fit_bounds against the earth server's OWN box rules and set_look against the
+ * one table of the looks, rather than second copies of any of them, and without
+ * dragging a server into the client bundle.
  * The module is isomorphic on purpose:
  * next.config.ts reads the same allowlist to build the CSP frame-ancestors
  * header, so the browser's framing policy and this origin check are always the
@@ -48,8 +51,9 @@
  * @see LayerPanel.tsx for the layer vocabulary this validates against.
  */
 
-import { lngLatProblems } from './geo';
+import { LINE_REACH, lngLatProblems } from './geo';
 import { minPoints, type DrawMode } from './draw';
+import { LOOKS, isGround, isLookName, ownRow, type LookName, type OwnRow } from './look';
 import { bboxProblems, type Bbox } from './earth/places';
 
 /** URL query flag that arms the door. Absent -> no listener is ever installed. */
@@ -97,6 +101,10 @@ export const LAYER_REQUIREMENTS: Readonly<Record<string, string>> = {
  * turned the night shading off, and no command ever turned it back, so the
  * setting looked broken rather than overridden.
  *
+ * WITHOUT MENUS the three are swept like the rest: there no toggle of the panel
+ * puts them on, each came by a word of the person like every other layer, and
+ * "take everything off" means the mountains too.
+ *
  * They remain fully controllable — `on` and `off` name them like any other
  * layer, and the panel's own toggles are untouched. What changed is that a
  * caller narrowing the DATA no longer restyles the map as a side effect.
@@ -129,6 +137,7 @@ export type ControlVerb =
   | 'fit_bounds'
   | 'set_projection'
   | 'set_basemap'
+  | 'set_look'
   | 'set_chrome'
   | 'open_camera'
   | 'draw_shape'
@@ -136,7 +145,8 @@ export type ControlVerb =
   | 'set_layer_params'
   | 'report_state'
   | 'select_feature'
-  | 'drop_pin';
+  | 'drop_pin'
+  | 'picture';
 
 /**
  * The most vertices one shape may carry.
@@ -163,6 +173,21 @@ export const MAX_PARAM_TEXT = 200;
  *  row, 20 pins stay under 48 KiB and leave the rest of the report its room. */
 export const MAX_PINS = 20;
 
+/** What stands on a pin's tag, or in words why it is none: a part that is wrong is refused, never left out in silence. */
+function readTag(value: unknown): PlaceTag | string {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return 'tag must be an object that holds at least a name';
+  const { n, name, price, note, page } = value as Record<string, unknown>;
+  const isText = (part: unknown): part is string => typeof part === 'string' && part.length <= MAX_PARAM_TEXT;
+  if (!isText(name) || name.trim() === '') return `tag.name must be a non-empty string of at most ${MAX_PARAM_TEXT} characters`;
+  for (const [key, part] of Object.entries({ price, note })) {
+    if (part !== undefined && part !== null && !isText(part)) return `tag.${key} must be a string of at most ${MAX_PARAM_TEXT} characters`;
+  }
+  if (n !== undefined && n !== null && !(typeof n === 'number' && Number.isInteger(n) && n > 0 && n < 1000)) return 'tag.n must be a whole number from 1 to 999';
+  if (page !== undefined && typeof page !== 'boolean') return 'tag.page must be true or false';
+  const textOr = (part: unknown) => (typeof part === 'string' && part.trim() !== '' ? part : null);
+  return { n: typeof n === 'number' ? n : null, name, price: textOr(price), note: textOr(note), page: page === true };
+}
+
 export type RefusalReason =
   | 'origin_not_allowed'
   | 'bad_protocol'
@@ -174,6 +199,8 @@ export type RefusalReason =
   | 'invalid_bounds'
   | 'invalid_projection'
   | 'invalid_basemap'
+  | 'invalid_look'
+  | 'menus_off'
   | 'unknown_camera'
   | 'camera_catalogue_not_ready'
   | 'invalid_geometry'
@@ -224,6 +251,8 @@ export type Command =
   | { verb: 'fit_bounds'; bbox: Bbox; padding: number; maxZoom: number }
   | { verb: 'set_projection'; projection: Projection; clearTerrain: boolean }
   | { verb: 'set_basemap'; style: Basemap }
+  /** `ground` is the colour of the page round the globe; absent, the look's own. */
+  | { verb: 'set_look'; look: LookName; ground?: string; colours?: OwnRow; colour?: string }
   | { verb: 'set_chrome'; visible: boolean }
   | { verb: 'open_camera'; cameraId: string }
   /**
@@ -274,11 +303,29 @@ export type Command =
    * Put a labelled pin at a coordinate the sender already resolved. An
    * annotation, like a drawn shape: it is listed with the shapes, never with
    * the layers, and a pin sent again under the same id moves rather than stacks.
+   * One with a tag stands as a tag that he can click (lib/place-tags.ts).
    */
-  | { verb: 'drop_pin'; pinId: string; lat: number; lng: number; label: string | null };
+  | { verb: 'drop_pin'; pinId: string; lat: number; lng: number; label: string | null; tag?: PlaceTag }
+  /**
+   * One picture of the map as it stands, for the window that holds this page
+   * (lib/map-picture.ts). The ack says that it was heard; the picture itself
+   * comes behind it by `Answer`, once the map has drawn. Verbs before it are on
+   * the map by then, so a look sent first is in it.
+   */
+  | { verb: 'picture' };
+
+/** One more word to the window that asked, under the ask's own id. What `transfer` names is handed over, not copied. */
+export type Answer = (more: Record<string, unknown>, transfer?: Transferable[]) => void;
+
+/**
+ * What stands on the tag of a pin: its number in the list that it came from, its
+ * name, its price, one more thing that is known of it, and whether the parent has
+ * a page to open for it. Which page that is stays with the parent.
+ */
+export type PlaceTag = { n: number | null; name: string; price: string | null; note: string | null; page: boolean };
 
 /** A pin as the map draws it and the state report lists it. */
-export type DroppedPin = { id: string; lat: number; lng: number; label: string | null };
+export type DroppedPin = { id: string; lat: number; lng: number; label: string | null; tag?: PlaceTag };
 
 /** The live state planVerb needs to decide. Read at call time, never closed over. */
 export interface DoorContext {
@@ -302,6 +349,9 @@ export interface DoorContext {
   /** The ids of the pins the globe holds now, so a new pin past MAX_PINS is refused
    *  by name and a drop on a held id moves that pin rather than counting as new. */
   pinIds: ReadonlySet<string>;
+  /** The page has no menus (`?menus=none`), so there is nothing for set_chrome to
+   *  show. Absent reads as the page with its menus. */
+  menusOff?: boolean;
 }
 
 export type Decision =
@@ -395,8 +445,8 @@ function refusal(
 
 const VERBS: readonly string[] = [
   'set_layers', 'fly_to', 'fit_bounds', 'set_projection', 'set_basemap',
-  'set_chrome', 'open_camera', 'draw_shape', 'clear_shapes', 'set_layer_params',
-  'report_state', 'select_feature', 'drop_pin',
+  'set_look', 'set_chrome', 'open_camera', 'draw_shape', 'clear_shapes', 'set_layer_params',
+  'report_state', 'select_feature', 'drop_pin', 'picture',
 ];
 
 const DRAW_MODES: readonly DrawMode[] = ['polygon', 'rectangle', 'circle', 'line'];
@@ -439,7 +489,9 @@ export function shapeProblems(kind: unknown, coords: unknown): string[] {
     // geo.ts owns the per-point rules; the measuring door asks the same
     // question of its path, and one rule with two copies is one rule that
     // drifts. It names the vertex, so a long ring says which one was wrong.
-    problems.push(...lngLatProblems(coords[i], `vertex ${i}`));
+    // A line alone may count on over the date line: it holds no ground, so no
+    // question is ever asked with its longitudes (queryRing gives none).
+    problems.push(...lngLatProblems(coords[i], `vertex ${i}`, kind === 'line' ? LINE_REACH : undefined));
   }
   return problems;
 }
@@ -562,7 +614,7 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
            layer, and the ack reports the ids that actually moved rather than
            the shorthand that was typed — which is what "what changed" means. */
         const off = ctx.knownLayerIds.filter(
-          (layerId) => !wanted.includes(layerId) && !VIEW_LAYERS.includes(layerId),
+          (layerId) => !wanted.includes(layerId) && (ctx.menusOff === true || !VIEW_LAYERS.includes(layerId)),
         );
         return {
           outcome: 'apply',
@@ -731,6 +783,53 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
       };
     }
 
+    case 'set_look': {
+      /* The look the app wears, sent each time it changes, with the ground the
+         globe stands on. Only colours change on the map that runs: a reload
+         would take the layers, the pins and the shapes with it.
+
+         'hologram' is refused like any other word: it is a page of its own,
+         opened from the address, and not a look of the app.
+
+         `colours` is a row that the table does not hold: his own colour, made
+         into the eight of a row by the app. All eight or none, so that no half
+         of the old look is left on the globe. `colour` beside them is the one
+         they were made of, where the globe alone wears it. */
+      const { look, ground, colour } = message;
+      if (!isLookName(look)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_look', `look is one of ${Object.keys(LOOKS).join(', ')}, got ${String(look)}`),
+          deliverAck: true,
+        };
+      }
+      if (ground !== undefined && !isGround(ground)) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_look', `ground is a colour written #rrggbb, got ${String(ground)}`),
+          deliverAck: true,
+        };
+      }
+      const colours = message.colours === undefined ? undefined : ownRow(message.colours);
+      if (colours === null) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'invalid_look', 'colours are the eight of a row, each written #rrggbb: sea, land, border, coast, rim, dot, ground and ink'),
+          deliverAck: true,
+        };
+      }
+      const worn = {
+        look,
+        ...(ground === undefined ? {} : { ground }),
+        ...(colours === undefined ? {} : { colours, ...(isGround(colour) ? { colour } : {}) }),
+      };
+      return {
+        outcome: 'apply',
+        command: { verb: name, ...worn },
+        ack: { v: PROTOCOL, ok: true, id, verb: name, changed: worn },
+      };
+    }
+
     case 'set_chrome': {
       /* The panels are the page's own furniture, not its data, so this verb
          sits beside set_layers rather than inside it: "hide the clutter" and
@@ -746,6 +845,14 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
         return {
           outcome: 'refuse',
           ack: refusal(id, name, 'malformed', `set_chrome takes visible: true or false, got ${typeof visible}`),
+          deliverAck: true,
+        };
+      }
+      // Said by name, so the caller does not tell anyone the panels are there.
+      if (visible && ctx.menusOff) {
+        return {
+          outcome: 'refuse',
+          ack: refusal(id, name, 'menus_off', 'this page has no menus (menus=none in its address), so there is nothing to show'),
           deliverAck: true,
         };
       }
@@ -837,6 +944,9 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
         ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { cleared: 'all' } },
       };
     }
+
+    case 'picture':
+      return { outcome: 'apply', command: { verb: name }, ack: { v: PROTOCOL, ok: true, id, verb: name, changed: {} } };
 
     case 'report_state': {
       /* PERFORMS A REPORT, DOES NOT ANSWER ONE. The ack says the push was
@@ -1008,7 +1118,7 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
     case 'drop_pin': {
       // fly_to's coordinate rule and words: the sender resolved the place, and
       // this door does not geocode.
-      const { lat, lng, label, pinId } = message as { lat?: unknown; lng?: unknown; label?: unknown; pinId?: unknown };
+      const { lat, lng, label, pinId, tag } = message as { lat?: unknown; lng?: unknown; label?: unknown; pinId?: unknown; tag?: unknown };
       const okLat = typeof lat === 'number' && Number.isFinite(lat) && Math.abs(lat) <= 90;
       const okLng = typeof lng === 'number' && Number.isFinite(lng) && Math.abs(lng) <= 180;
       if (!okLat || !okLng) {
@@ -1036,6 +1146,11 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
         };
       }
 
+      const itsTag = tag === undefined || tag === null ? null : readTag(tag);
+      if (typeof itsTag === 'string') {
+        return { outcome: 'refuse', ack: refusal(id, name, 'malformed', itsTag), deliverAck: true };
+      }
+
       // The ack is built here, before the React side runs, so a pin sent with
       // no id is named from its place: the ack can say which pin it made, and a
       // second drop on the same place moves that pin.
@@ -1051,7 +1166,7 @@ export function planVerb(raw: unknown, trusted: boolean, ctx: DoorContext): Deci
       }
       return {
         outcome: 'apply',
-        command: { verb: name, pinId: pinned, lat, lng, label: pinLabel },
+        command: { verb: name, pinId: pinned, lat, lng, label: pinLabel, ...(itsTag === null ? {} : { tag: itsTag }) },
         // What CHANGED, and nothing about what is at the place.
         ack: { v: PROTOCOL, ok: true, id, verb: name, changed: { pinned, lat, lng } },
       };
@@ -1098,7 +1213,12 @@ export interface DoorOptions {
   allowedOrigins: readonly string[];
   /** Read at call time so the handler never serves a stale snapshot. */
   readContext: () => DoorContext;
-  apply: (command: Command) => void;
+  /** `answer`: with `picture` alone, whose answer the map makes. */
+  apply: (command: Command, answer?: Answer) => void;
+  /** Orders that the page before this one had carried out: once more, before anybody is heard (lib/kept-stand.ts). */
+  first?: readonly Command[];
+  /** Told of each order once it has been carried out. */
+  taken?: (command: Command) => void;
   /** Defaults to the window's own search string. */
   search?: string;
 }
@@ -1128,11 +1248,28 @@ export function announceDoorReady(
   win: Window,
   opts: { allowedOrigins: readonly string[]; search?: string },
 ): void {
+  tellParent(win, opts, { ...READY_MESSAGE });
+}
+
+/**
+ * He clicked the open tag of a pin: that one is his choice. The parent sent the
+ * pin and knows what stands behind it, so it hears the pin's id and no more.
+ */
+export function announcePicked(
+  win: Window,
+  opts: { allowedOrigins: readonly string[]; search?: string },
+  pinId: string,
+): void {
+  tellParent(win, opts, { v: PROTOCOL, picked: pinId });
+}
+
+/** One word to the page that frames this one, one copy for each origin the door answers. */
+function tellParent(win: Window, opts: { allowedOrigins: readonly string[]; search?: string }, word: object): void {
   if (!isDoorOpen(opts.search ?? win.location?.search ?? '')) return;
   const parent = win.parent as { postMessage?: (data: unknown, origin: string) => void } | null;
   if (parent === null || parent === undefined || (parent as unknown) === win) return;
   for (const origin of opts.allowedOrigins) {
-    try { parent.postMessage?.({ ...READY_MESSAGE }, origin); } catch { /* parent went away */ }
+    try { parent.postMessage?.(word, origin); } catch { /* parent went away */ }
   }
 }
 
@@ -1141,13 +1278,24 @@ export function installControlDoor(win: Window, opts: DoorOptions): () => void {
   if (!isDoorOpen(search)) return () => { /* door shut: nothing was installed */ };
 
   const queue = new ControlQueue();
+  const answers = new WeakMap<Command, Answer>();
   let flushScheduled = false;
   let stopped = false;
+
+  for (const command of opts.first ?? []) {
+    opts.apply(command);
+    opts.taken?.(command);
+  }
 
   const flush = () => {
     flushScheduled = false;
     if (stopped) return;
-    for (const command of queue.drain()) opts.apply(command);
+    for (const command of queue.drain()) {
+      const answer = answers.get(command);
+      if (answer) opts.apply(command, answer);
+      else opts.apply(command);
+      opts.taken?.(command);
+    }
   };
 
   const reply = (event: MessageEvent, ack: Ack) => {
@@ -1187,6 +1335,13 @@ export function installControlDoor(win: Window, opts: DoorOptions): () => void {
     }
 
     reply(event, decision.ack);
+    if (decision.command.verb === 'picture') {
+      const { source, origin } = event as { source: { postMessage?: (data: unknown, origin: string, transfer?: Transferable[]) => void } | null; origin: string };
+      // To the same window and origin as the ack. It carries no `verb`, so a reader of acks takes it for none.
+      answers.set(decision.command, (more, transfer) => {
+        try { source?.postMessage?.({ v: PROTOCOL, id: decision.ack.id, ...more }, origin, transfer); } catch { /* parent went away */ }
+      });
+    }
     if (!flushScheduled) {
       flushScheduled = true;
       queueMicrotask(flush);

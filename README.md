@@ -258,6 +258,23 @@ the flat map (the default look opens at 0 and comes back at 20), and lets
 hiding the chrome hide its own toggle too (`L` or `set_chrome` brings it back).
 Any other value, an empty one or a different case gives the default look.
 
+The app's own looks are worn the same way: `?look=blue`, `white`, `dark`,
+`wmono`, `dmono`, `wpaper` or `dpaper`. Their colours stand in one table,
+`LOOKS` in `src/lib/look.ts`: sea, land, borders, coast, rim, marked places,
+ground and names. `?ground=%23080a14` (a `#rrggbb` colour) is the very colour of
+the page the globe stands in, so no box shows round it; without it the look's
+own ground holds. Under a running map the verb `set_look` does the same.
+On a light look the data layers take the darker values of the table's `data`,
+one for each colour that cannot be seen there; a new layer in a pale colour
+needs its line in it (`src/lib/data-ink.test.ts` goes red without one).
+
+`?menus=none` leaves only the globe: no panel, button, bar, legend, close cross
+or toggle, and no key or verb brings them back (`set_chrome` with
+`visible: true` is refused as `menus_off`). Turning and zooming by mouse and
+finger stay. One small line at the lower right names the map's owner, in the
+owner's own words where the style carries them. Any other value, and none, is
+the page with its menus.
+
 ### The nine verbs
 
 Post `{ v: 1, id, verb, ... }`. Every field below is required unless marked.
@@ -269,7 +286,8 @@ Post `{ v: 1, id, verb, ... }`. Every field below is required unless marked.
 | `fit_bounds` | `bbox: [west, south, east, north]`, `padding` (optional px, default 90), `maxZoom` (optional 0-24, default 15) | Frames a box, so the scale comes from the thing being shown rather than from a guessed zoom |
 | `set_projection` | `projection: "globe" \| "mercator"` | Switches the surface; mercator also clears the terrain layers, as every other route to it does |
 | `set_basemap` | `style: "dark" \| "satellite"` | Switches the imagery. `dark` is what the strip labels NIGHT MODE. Separate from `set_projection`: that is the SHAPE of the world, this is what is painted on it |
-| `set_chrome` | `visible: boolean` | Shows or hides every panel on the page at once. An absolute, never a toggle |
+| `set_look` | `look`: a name of the table in `src/lib/look.ts`, `ground: "#rrggbb"` (optional) | Puts a look of the app on the map that runs: ground, sea, land, borders, coast, names and the globe's edge. Nothing loads again, so layers, pins, shapes and the camera stay. A name or a ground it does not know is refused as `invalid_look` |
+| `set_chrome` | `visible: boolean` | Shows or hides every panel on the page at once. An absolute, never a toggle. On a page opened with `?menus=none` there is nothing to show, and `visible: true` is refused as `menus_off` |
 | `open_camera` | `cameraId: string` | Opens that CCTV feed and flies to it at zoom 13 |
 | `draw_shape` | `kind: "polygon" \| "rectangle" \| "circle" \| "line"`, `coords: [lng, lat][]`, `name` (optional) | Draws the same shape a hand would have drawn |
 | `clear_shapes` | — | Removes every drawn shape and the selection |

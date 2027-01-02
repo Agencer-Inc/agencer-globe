@@ -27,7 +27,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { featureFilter } from '@maplibre/maplibre-gl-style-spec';
 import { DEFAULT_ACTIVE_LAYERS } from '@/lib/layers-catalog';
-import { PROTOCOL, announceDoorReady, installControlDoor, type Command } from '@/lib/control-door';
+import { paintIds } from '@/lib/layer-paint';
+import { PROTOCOL, announceDoorReady, installControlDoor, type Answer, type Command } from '@/lib/control-door';
+import { wearing } from '@/lib/look';
 
 // Style JSON and MapLibre's options are loosely shaped; the model reads them as MapLibre does, unchecked.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -144,6 +146,9 @@ const model = vi.hoisted(() => {
       this.style = json;
       this.sources = { ...json.sources };
       this.layers = [...json.layers];
+      // The style is in and its layers can be added to, before anything has landed
+      // (maplibre-gl-dev.mjs:14565-14583).
+      this.fire('style.load', {});
       // A sprite is fetched with the style, whatever the zoom (maplibre-gl-dev.mjs:14572).
       if (typeof json.sprite === 'string') this.ask(`${json.sprite}.json`, 'SpriteJSON');
       // A tiled source with its tiles inline fires `sourcedata` (metadata, then content)
@@ -291,11 +296,13 @@ const model = vi.hoisted(() => {
     getMaxZoom() { return this.opts.maxZoom ?? 22; }
     getMinPitch() { return 0; }
     getMaxPitch() { return this.opts.maxPitch ?? 60; }
+    getPixelRatio() { return 1; }
     isMoving() { return this.moving > 0; }
     isZooming() { return false; }
     getProjection() { return this.projection; }
     setProjection(p: S) { this.projection = p; return this; }
-    setSky() { return this; }
+    sky: S | undefined = undefined;
+    setSky(s: S) { this.sky = s; return this; }
 
     // ── style ──
     addSource(id: string, spec: S) {
@@ -369,10 +376,28 @@ const model = vi.hoisted(() => {
     remove() { this.listeners.clear(); }
   }
 
-  class Popup { constructor() { return chain() as Popup; } }
-  class Marker { constructor() { return chain() as Marker; } }
+  /** What the page asked of each popup it opened, and the element it stands in. */
+  const popups: S[] = [];
+  class Popup {
+    private el = document.createElement('div');
+    constructor(opts: S) { popups.push({ ...opts, el: this.el }); }
+    setLngLat() { return this; }
+    setHTML(html: string) { this.el.innerHTML = `<div class="maplibregl-popup-content">${html}</div>`; return this; }
+    addTo(map: ModelMap) { map.getContainer().append(this.el); return this; }
+    getElement() { return this.el; }
+    on() { return this; }
+    remove() { this.el.remove(); return this; }
+  }
+  /** One with an element of its own holds it in the map's container; where it stands there is the real map's work. */
+  class Marker {
+    constructor({ element }: S = {}) {
+      if (!(element instanceof HTMLElement)) return chain() as Marker;
+      const self: unknown = new Proxy({}, { get: (_t, k) => (...[map]: ModelMap[]) => { if (k === 'addTo') map.getContainer().append(element); if (k === 'remove') element.remove(); return self; } });
+      return self as Marker;
+    }
+  }
   class GeoJSONSource {}
-  return { ModelMap, Popup, Marker, GeoJSONSource, ON_MAC, shown, squareAt };
+  return { ModelMap, Popup, popups, Marker, GeoJSONSource, ON_MAC, shown, squareAt };
 });
 
 vi.mock('maplibre-gl', () => ({
@@ -513,6 +538,8 @@ let stopDoor: (() => void) | null = null;
  * (page.tsx:512-523; mapStyle as page.tsx:1436 passes it).
  */
 async function mount(search: string): Promise<Mounted> {
+  // One page at a time: a test that opens a second one leaves none of the first behind.
+  if (root) await act(async () => { root!.unmount(); });
   window.history.replaceState(null, '', `/${search}`);
   const parent = { postMessage: vi.fn() };
   const framed = new Proxy(window, { get: (t, k) => (k === 'parent' ? parent : Reflect.get(t, k, t)) }) as unknown as Window;
@@ -528,11 +555,11 @@ async function mount(search: string): Promise<Mounted> {
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => { root!.render(createElement(OsirisMap, props as never)); });
-  const pending: Command[] = [];
+  const pending: Command[] = [], answers = new Map<Command, Answer>();
   stopDoor = installControlDoor(window as unknown as Window, {
     allowedOrigins: [PARENT],
     readContext: () => ({ knownLayerIds: Object.keys(props.activeLayers), capabilities: {}, cameraIds: null, pinIds: new Set() }),
-    apply: (command) => { pending.push(command); },
+    apply: (command, answer) => { pending.push(command); if (answer) answers.set(command, answer); },
   });
   const rerender = async (over: Spec) => {
     props = { ...props, ...over };
@@ -549,6 +576,8 @@ async function mount(search: string): Promise<Mounted> {
     for (const c of pending.splice(0)) {
       if (c.verb === 'fly_to') props = { ...props, flyToLocation: { lat: c.lat, lng: c.lng, zoom: c.zoom, ts: n } };
       if (c.verb === 'set_basemap') props = { ...props, mapStyle: c.style === 'satellite' ? ARCGIS : 'dark' };
+      if (c.verb === 'set_look') props = { ...props, look: wearing(c.look, c.ground, c.colours, c.colour) };
+      if (c.verb === 'picture') props = { ...props, pictureAsk: { answer: answers.get(c)! } };
       if (c.verb === 'set_projection') props = { ...props, projection: c.projection === 'mercator' ? 'mercator' : 'globe' };
     }
     await rerender({});
@@ -572,6 +601,7 @@ beforeEach(() => {
   network.refused.length = 0;
   network.served.length = 0;
   model.ModelMap.all.length = 0;
+  model.popups.length = 0;
 });
 
 afterEach(async () => {
@@ -1049,5 +1079,318 @@ describe('the first view snaps to its tilt; ready does not wait for an animation
     const page = await mount('?control=1&look=hologram');
     expect(page.ready()).toHaveLength(1);
     expect(page.map.camera.filter(([, o]) => 'pitch' in o)).toEqual([['jumpTo', { pitch: 0 }]]);
+  });
+});
+
+describe('a look in the page\'s address', () => {
+  it('the map starts in the look\'s own colours, with the globe\'s edge right under the names', async () => {
+    const page = await mount('?control=1&tiles=local&look=white&ground=%23f9f5ee');
+    expect(page.map.errors).toEqual([]);
+    expect(page.map.getPaintProperty('bm-water', 'background-color')).toBe('#D3DEE9');
+    const ids = page.map.layers.map((l: Spec) => l.id);
+    expect(ids).toContain('globe-edge');
+    expect(ids.indexOf('globe-edge')).toBe(ids.indexOf('bm-country-label') - 1);
+    expect(page.ready()).toHaveLength(1);
+  });
+
+  it.each([['without one', ''], ['on the hologram', '&look=hologram']])('%s the map has no edge and its own dark sea', async (_name, look) => {
+    const page = await mount(`?control=1&tiles=local${look}`);
+    expect(page.map.getLayer('globe-edge')).toBeUndefined();
+    expect(page.map.getPaintProperty('bm-water', 'background-color')).toBe('#2C353C');
+  });
+});
+
+describe('the data layers in a look (lib/data-ink.ts)', () => {
+  const quakes = (page: Mounted) => [page.map.getPaintProperty('eq-label', 'text-color'), page.map.getPaintProperty('eq-label', 'text-halo-color')];
+
+  it('take the darker colours on a light look, their own again on a dark one', async () => {
+    const page = await mount('?control=1&tiles=local&look=white');
+    expect(quakes(page)).toEqual(['#9D6204', '#FBFBF9']);
+    await page.send({ verb: 'set_look', look: 'dark' });
+    expect(quakes(page)).toEqual(['#F9A825', '#000']);
+    await page.send({ verb: 'set_look', look: 'wmono' });
+    expect(quakes(page)).toEqual(['#9D6204', '#FCFCFC']);
+    expect(page.map.errors).toEqual([]);
+  });
+
+  it('without a look are the page as it was', async () => {
+    const page = await mount('?control=1&tiles=local');
+    expect(quakes(page)).toEqual(['#F9A825', '#000']);
+    expect(page.map.getPaintProperty('day-night-fill', 'fill-color')).toBe('#000022');
+  });
+
+  it('the planes are drawn again in the look\'s colours', async () => {
+    const inks: string[] = [];
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+      () => new Proxy({}, { get: (_t, k) => (k === 'getImageData' ? () => ({ data: new Uint8ClampedArray(4) }) : () => undefined), set: (_t, k, v) => { if (k === 'fillStyle') inks.push(v); return true; } }) as never,
+    );
+    const page = await mount('?control=1&tiles=local&look=white');
+    expect(inks.at(-5)).toBe('#007A99');
+    await page.send({ verb: 'set_look', look: 'blue' });
+    expect(inks.at(-5)).toBe('#00e5ff');
+  });
+});
+
+describe('an open popup in a look', () => {
+  it('is light glass with dark words on a light look, a late answer too, and as it was written on a dark one', async () => {
+    const page = await mount('?control=1&tiles=local&look=white');
+    const late: Record<string, (answer: unknown) => void> = {};
+    vi.stubGlobal('fetch', (input: unknown) => {
+      const path = /\/api\/(aircraft|flight-route)\?/.exec(String(input))?.[1];
+      return path ? new Promise((answer) => { late[path] = answer; }) : refusingFetch(input);
+    });
+    page.map.fire('click:fl-commercial', { features: [{ properties: { callsign: 'DLH400', icao24: '3c6444' }, geometry: { type: 'Point', coordinates: [8, 50] } }] });
+    const popup: HTMLElement = model.popups.at(-1)!.el;
+    const styles = () => [...popup.querySelectorAll('[style]')].map((e) => e.getAttribute('style')).join(' ');
+    expect(popup.textContent).toContain('RESOLVING ROUTE');
+    expect(styles()).toContain('background:rgba(251,251,249,0.95)');
+    // Two answers of the page's own server come after the popup stands, one after the other.
+    for (const [path, words] of [['aircraft', 'AIRFRAME NOT IN REGISTRY'], ['flight-route', 'ROUTE UNAVAILABLE']]) {
+      late[path]({ ok: false, status: 404 });
+      await settle();
+      expect(popup.textContent).toContain(words);
+      expect(styles(), words).not.toMatch(/12,14,26|#(E8E6E0|5C5A54|B0BEC5|78909C)/);
+    }
+
+    await page.send({ verb: 'set_look', look: 'dark' });
+    expect(styles()).toContain('background:rgba(12,14,26,0.95)');
+    expect(styles()).toContain('color:#5C5A54');
+    await page.send({ verb: 'set_look', look: 'wpaper' });
+    expect(styles()).toContain('background:rgba(243,240,231,0.95)');
+  });
+});
+
+describe('set_look under a running map', () => {
+  /** The colours the base map paints with now, layer by layer. */
+  const colours = (map: InstanceType<typeof model.ModelMap>) =>
+    Object.fromEntries(map.layers.filter((l) => l.source?.startsWith?.('bm-') || l.id === 'bm-water').map((l) => [l.id, { ...l.paint }]));
+
+  it('takes the new look\'s colours, and loads nothing, moves nothing and drops no layer', async () => {
+    const page = await mount('?control=1&tiles=local&look=blue&ground=%23080a14');
+    const [asks, ids, moves] = [[...page.map.asks], page.map.layers.map((l: Spec) => l.id), page.map.camera.length];
+    const [ack] = await page.send({ verb: 'set_look', look: 'white', ground: '#f9f5ee' });
+    expect(ack).toMatchObject({ ok: true, changed: { look: 'white', ground: '#f9f5ee' } });
+    const worn = colours(page.map);
+    expect(page.map.sky).toMatchObject({ 'sky-color': '#f9f5ee', 'atmosphere-blend': 0 });
+    expect(page.map.asks).toEqual(asks);
+    expect(page.map.layers.map((l: Spec) => l.id)).toEqual(ids);
+    expect(page.map.camera).toHaveLength(moves);
+    expect(page.map.unknown).not.toContain('setStyle');
+    expect(model.ModelMap.all).toHaveLength(1);
+
+    // The same colours as a page opened in that look.
+    const fresh = await mount('?control=1&tiles=local&look=white&ground=%23f9f5ee');
+    expect(worn).toEqual(colours(fresh.map));
+  });
+
+  it('puts a look, with its edge, on a page opened without one', async () => {
+    const page = await mount('?control=1&tiles=local');
+    expect(page.map.getLayer('globe-edge')).toBeUndefined();
+    await page.send({ verb: 'set_look', look: 'white', ground: '#f9f5ee' });
+    const ids = page.map.layers.map((l: Spec) => l.id);
+    expect(ids.indexOf('globe-edge')).toBe(ids.indexOf('bm-country-label') - 1);
+    expect(page.map.getPaintProperty('bm-land', 'fill-color')).toBe('#FBFBF9');
+    expect(page.map.errors).toEqual([]);
+  });
+
+  it('the look worn now holds when the globe comes back from the flat map', async () => {
+    const page = await mount('?control=1&tiles=local&look=blue&ground=%23080a14');
+    await page.send({ verb: 'set_look', look: 'white', ground: '#f9f5ee' });
+    await page.send({ verb: 'set_projection', projection: 'mercator' });
+    await page.send({ verb: 'set_projection', projection: 'globe' });
+    expect(page.map.sky).toMatchObject({ 'sky-color': '#f9f5ee' });
+  });
+});
+
+describe('a picture of the running map (picture)', () => {
+  it('is of the look that came just before it, and moves nothing and loads nothing', async () => {
+    const page = await mount('?control=1&tiles=local&look=blue&ground=%23080a14');
+    const [asks, moves] = [[...page.map.asks], page.map.camera.length], taken: unknown[] = [];
+    vi.stubGlobal('createImageBitmap', async () => (taken.push(page.map.getPaintProperty('bm-land', 'fill-color')), 'the picture'));
+    await page.send({ verb: 'set_look', look: 'white', ground: '#f9f5ee' });
+    // A parent that asks in the same breath: the ack at once, and the picture once the map has drawn.
+    const source = { postMessage: vi.fn() }, event = new MessageEvent('message', { data: { v: PROTOCOL, id: 'p1', verb: 'picture' }, origin: PARENT });
+    Object.defineProperty(event, 'source', { value: source });
+    window.dispatchEvent(event);
+    await settle();
+    await page.rerender({});
+    expect(taken).toEqual([]);
+    await page.send({ verb: 'report_state' });
+    page.map.fire('render', {});
+    await settle();
+    expect(taken).toEqual(['#FBFBF9']);
+    // The ack names the verb, the picture does not.
+    expect(source.postMessage.mock.calls.map(([data]) => data).filter((data) => !('verb' in data))).toEqual([{ v: PROTOCOL, id: 'p1', picture: 'the picture' }]);
+    expect(page.map.asks).toEqual(asks);
+    expect(page.map.camera).toHaveLength(moves);
+  });
+});
+
+describe('a pin with a tag (drop_pin)', () => {
+  it('stands as a tag that he can click, and one without a tag stays a dot with its words', async () => {
+    const page = await mount('?control=1&tiles=local&look=white&menus=none');
+    const onPinPicked = vi.fn();
+    const at = { lat: 34.41, lng: -119.69 };
+    const tag = { n: 1, name: 'Casa Lirio', price: '$165', note: null, page: true };
+    const pins = (...held: Spec[]) => ({ droppedPins: new Map(held.map((pin) => [pin.id, pin])) });
+    await page.rerender({ onPinPicked, data: pins({ id: 'plain', ...at, label: 'Here' }, { id: 'his-list-1', ...at, label: '1. Casa Lirio ($165)', tag }) });
+    expect(page.map.sources['dropped-pins'].data.features.map((f: Spec) => f.properties)).toEqual([{ id: 'plain', label: 'Here' }]);
+    const tags = () => [...document.querySelectorAll<HTMLButtonElement>('.place-tag-box')];
+    expect(tags().map((el) => el.getAttribute('aria-label'))).toEqual(['1. Casa Lirio, $165']);
+    tags()[0].click();
+    expect(onPinPicked).not.toHaveBeenCalled();
+    tags()[0].click();
+    expect(onPinPicked.mock.calls).toEqual([['his-list-1']]);
+    await page.rerender({ data: pins() });
+    expect(tags()).toEqual([]);
+  });
+});
+
+describe('a page without menus (?menus=none)', () => {
+  const buttons = () => document.body.querySelectorAll('button').length;
+  const sources = () => [...document.body.querySelectorAll('[data-chrome-keep]')].map((e) => e.textContent).filter(Boolean);
+  const openPopup = (page: Mounted) => page.map.fire('click:conflict-icons', { features: [{ properties: { name: 'X' }, geometry: { type: 'Point', coordinates: [1, 2] } }], lngLat: { lng: 1, lat: 2 } });
+
+  it('has no button and no close cross, and names the map\'s owner in one line', async () => {
+    const page = await mount('?control=1&tiles=local&look=white&menus=none');
+    expect(page.ready()).toHaveLength(1);
+    expect(buttons()).toBe(0);
+    expect(sources()).toEqual(['Natural Earth']);
+    openPopup(page);
+    expect(model.popups.map((p) => p.closeButton)).toEqual([false]);
+  });
+
+  it('shows no sign that nobody asked for', async () => {
+    const page = await mount('?control=1&tiles=local&menus=none');
+    expect(page.map.getLayoutProperty('conflict-icons', 'visibility')).toBe('none');
+  });
+
+  it('with its menus is the page as it was: the zoom buttons, the cross, the signs, no line', async () => {
+    const page = await mount('?control=1&tiles=local');
+    expect(buttons()).toBeGreaterThan(0);
+    expect(sources()).toEqual([]);
+    openPopup(page);
+    expect(model.popups.map((p) => p.closeButton)).toEqual([true]);
+    expect(page.map.getLayoutProperty('conflict-icons', 'visibility')).toBe('visible');
+  });
+});
+
+describe('a layer that he asks for by its name is drawn', () => {
+  // Every layer was read once on Dec 30 2026. These four were ordered, answered with "ok", and showed nothing: the cables and the pictures never, the mountains and the buildings from no view that he comes to by his words.
+  const NONE = Object.fromEntries(Object.keys(DEFAULT_ACTIVE_LAYERS).map((id) => [id, false]));
+  const CABLE = { type: 'Feature', properties: { name: 'FEA', color: '#97b93c' }, geometry: { type: 'MultiLineString', coordinates: [[[32.5, 29.9], [43.1, 11.6]]] } };
+  const CAMERA = { id: 'cam1', name: 'Tower Bridge', lng: -0.075, lat: 51.505, feed_url: 'http://127.0.0.1:5333/cam1.jpg' };
+  const inSource = async (page: Mounted, id: string) => ((await (page.map.getSource(id) as Spec).getData()) as Spec).features.length as number;
+  const isShown = (page: Mounted, ...ids: string[]) => ids.map((id) => page.map.getLayoutProperty(id, 'visibility'));
+  const pictures = () => [...document.body.querySelectorAll('img')].filter((i) => i.getAttribute('src')?.includes('cam1.jpg'));
+  /** Until the camera stands still: a town's frame, and the way down to its streets behind it. */
+  const flight = () => act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+  /** The model draws nothing, so it can not say what is under a point: the one camera is what the map would find there. */
+  const seesTheCamera = (page: Mounted) => {
+    page.map.zoom = 15;
+    (page.map as Spec).queryRenderedFeatures = ({ layers }: Spec) => (layers.includes('cctv-dots') && page.map.getLayoutProperty('cctv-dots', 'visibility') === 'visible'
+      ? [{ properties: { id: CAMERA.id, name: CAMERA.name, feed_url: CAMERA.feed_url }, geometry: { type: 'Point', coordinates: [CAMERA.lng, CAMERA.lat] } }] : []);
+  };
+
+  it('the undersea cables, under their own name', async () => {
+    const page = await mount('?control=1&tiles=local&menus=none');
+    await page.rerender({ data: { submarine_cables: [CABLE] }, activeLayers: { ...NONE, cables: true } });
+    expect(await inSource(page, 'sdk-links')).toBe(1);
+    expect(isShown(page, 'sdk-sea')).toEqual(['visible']);
+    await page.rerender({ activeLayers: NONE });
+    expect(await inSource(page, 'sdk-links')).toBe(0);
+    expect(isShown(page, 'sdk-sea')).toEqual(['none']);
+  });
+
+  it('the pictures of the street cameras, with their cameras, and with no button on a page without menus', async () => {
+    const page = await mount('?control=1&tiles=local&menus=none&look=white');
+    seesTheCamera(page);
+    await page.rerender({ data: { cameras: [CAMERA] }, activeLayers: { ...NONE, cctv_previews: true } });
+    expect(await inSource(page, 'cctv')).toBe(1);
+    expect(isShown(page, 'cctv-dots', 'cctv-label')).toEqual(['visible', 'visible']);
+    await act(async () => { page.map.fire('idle', {}); });
+    expect(pictures()).toHaveLength(1);
+    expect(document.body.querySelectorAll('button')).toHaveLength(0);
+    // It wears the look of the page, and it stands on what the page without menus keeps (globals.css).
+    const name = document.body.querySelector('figcaption') as HTMLElement;
+    expect([name.textContent, name.style.background.toUpperCase()]).toEqual(['Tower Bridge', wearing('white').worn!.ground.toUpperCase()]);
+    expect(name.closest('[data-chrome-keep]')).not.toBeNull();
+    await page.rerender({ activeLayers: NONE });
+    expect(pictures()).toHaveLength(0);
+  });
+
+  it('the pictures over a whole land, too, where the page with its menus waits for a street', async () => {
+    for (const [menus, wanted] of [['&menus=none', 1], ['', 0]] as const) {
+      const page = await mount(`?control=1&tiles=local${menus}`);
+      seesTheCamera(page);
+      page.map.zoom = 4;
+      await page.rerender({ data: { cameras: [CAMERA] }, activeLayers: { ...NONE, cctv: true, cctv_previews: true } });
+      await act(async () => { page.map.fire('idle', {}); });
+      expect(pictures(), menus).toHaveLength(wanted);
+    }
+  });
+
+  it('the mountains, on the whole earth, with the credit of their heights', async () => {
+    const page = await mount('?control=1&tiles=local&menus=none&look=blue');
+    expect(page.map.getSource('bm-relief-dem')).toBeUndefined();
+    await page.rerender({ activeLayers: { ...NONE, terrain_elevation: true }, terrainEnabled: true });
+    expect(page.map.getZoom()).toBeLessThan(10);
+    expect(isShown(page, 'bm-relief')).toEqual(['visible']);
+    expect(document.body.textContent).toContain('Tilezen Joerd');
+    await page.rerender({ activeLayers: NONE, terrainEnabled: false });
+    expect(isShown(page, 'bm-relief')).toEqual(['none']);
+    expect(document.body.textContent).not.toContain('Tilezen Joerd');
+  });
+
+  it('the power plants, by what each burns, with the credit that their publisher asks for', async () => {
+    const page = await mount('?control=1&tiles=local&menus=none&look=blue');
+    const data = { power_plants: [{ id: 'WRI1000001', name: 'Belchatow', lat: 51.266, lng: 19.33, fuel: 'coal', capacityMw: 5298, country: 'Poland' }] };
+    const { source, circle } = paintIds('power_plants');
+    await page.rerender({ data, activeLayers: { ...NONE, power_plants: true } });
+    expect([await inSource(page, source), ...isShown(page, circle)]).toEqual([1, 'visible']);
+    expect(document.body.textContent).toContain('Power plants: WRI, CC BY 4.0');
+    await page.rerender({ activeLayers: NONE });
+    expect(document.body.textContent).not.toContain('WRI');
+  });
+
+  it('the planes: one of ten from far away, and each of them near by', async () => {
+    const page = await mount('?control=1&tiles=local&menus=none');
+    const planes = (n: number) => Array.from({ length: n }, (_, i) => ({ lng: i / 100, lat: 51, callsign: `T${i}` }));
+    await page.rerender({ data: { commercial_flights: planes(25), private_jets: planes(4), military_flights: planes(3) }, activeLayers: { ...NONE, flights: true, jets: true, military: true } });
+    const drawn = async (source: string, zoom: number) => {
+      const layer = page.map.getStyle().layers.find((l: Spec) => l.source === source)!, kept = featureFilter(layer.filter, 'planes').filter;
+      return ((await (page.map.getSource(source) as Spec).getData()) as Spec).features.filter((f: Spec) => kept({ zoom }, f as never)).length;
+    };
+    expect([await drawn('flights', 2), await drawn('jets', 2), await drawn('military', 2)]).toEqual([3, 2, 3]);
+    expect([await drawn('flights', 5), await drawn('jets', 5), await drawn('military', 5)]).toEqual([25, 4, 3]);
+  });
+
+  it('the buildings: the camera goes down to the streets of the town that he named, and it stays over a whole land', async () => {
+    const page = await mount('?control=1&menus=none&look=blue');
+    page.map.zoom = 4;
+    await page.rerender({ activeLayers: { ...NONE, terrain_3d: true } });
+    await flight();
+    expect(page.map.getZoom()).toBe(4);
+    // The brain sends the layer first and the town's frame behind it.
+    page.map.zoom = 11;
+    await page.rerender({ fitBounds: { bbox: [-0.5, 51.3, 0.3, 51.7], padding: 40, maxZoom: 14, ts: 1 } });
+    await flight();
+    expect(page.map.getZoom()).toBeGreaterThan(15.5);
+    expect(page.map.getPitch()).toBeGreaterThan(40);
+    await page.rerender({ activeLayers: NONE });
+    await flight();
+    expect(page.map.getPitch()).toBe(0);
+  });
+
+  it('with its menus the page is as it was: the switch of the pictures alone shows neither them nor a camera', async () => {
+    const page = await mount('?control=1&tiles=local');
+    seesTheCamera(page);
+    await page.rerender({ data: { cameras: [CAMERA] }, activeLayers: { ...NONE, cctv_previews: true } });
+    await act(async () => { page.map.fire('idle', {}); });
+    expect([isShown(page, 'cctv-dots')[0], pictures().length]).toEqual(['none', 0]);
+    await page.rerender({ activeLayers: { ...NONE, cctv: true, cctv_previews: true } });
+    await act(async () => { page.map.fire('idle', {}); });
+    expect(pictures()).toHaveLength(1);
+    expect(document.body.querySelectorAll('figcaption')).toHaveLength(0);
   });
 });

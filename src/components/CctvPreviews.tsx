@@ -184,6 +184,31 @@ function VideoMedia({ cam: camera, onReady, onFail }: MediaProps) {
   );
 }
 
+/** The two colours of the page's look that a tile without menus wears: its ground, and its words on it. */
+export interface PlainLook { ground: string; ink: string }
+
+/**
+ * The tile of a page without menus: he asked for it by its name, and he asks for all else by its name, too. So it is a
+ * picture with the camera's name under it and no button, in the colours of the page's look (lib/look).
+ */
+function PlainTile({ cam: camera, look }: { cam: PreviewCamera; look: PlainLook }) {
+  const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const onReady = useCallback(() => setLoaded(true), []);
+  const onFail = useCallback(() => setFailed(true), []);
+  if (failed) return null;
+  return (
+    <figure className="m-0 overflow-hidden rounded-[8px]" style={{ width: TILE_W, boxShadow: '0 4px 14px rgba(0,0,0,0.35)', opacity: loaded ? 1 : 0, transition: 'opacity 500ms' }}>
+      <div className="overflow-hidden bg-black" style={{ height: IMG_H }}>
+        {VIDEO_KINDS.has(camera.media.kind)
+          ? <VideoMedia cam={camera} onReady={onReady} onFail={onFail} />
+          : <ImageMedia cam={camera} onReady={onReady} onFail={onFail} />}
+      </div>
+      <figcaption className="truncate px-2 text-[10px]" style={{ height: LABEL_H, lineHeight: `${LABEL_H}px`, background: look.ground, color: look.ink }}>{camera.name}</figcaption>
+    </figure>
+  );
+}
+
 function Tile({ cam: camera, onOpen }: { cam: PreviewCamera; onOpen: (cam: PreviewCamera) => void }) {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -312,20 +337,24 @@ function Connector() {
   );
 }
 
-function CctvPreviews({ mapRef, active, onOpen }: {
+function CctvPreviews({ mapRef, active, onOpen, plain }: {
   /* The ref rather than the map: reading `.current` during render is what the
      lint rule forbids, and every use here is inside an effect anyway. */
   mapRef: React.RefObject<MlMap | null>;
   active: boolean;
   onOpen: (cam: PreviewCamera) => void;
+  /** The page has no menus: pictures alone, in these colours, and nothing to press. */
+  plain?: PlainLook;
 }) {
   const [cams, setCams] = useState<PreviewCamera[]>([]);
   const nodes = useRef(new Map<string, HTMLDivElement | null>());
+  // Without menus he asks for the pictures by their name, over a land as over a street. With them the dots answer until the map is close.
+  const from = plain ? 0 : MIN_ZOOM;
 
   /** Pick which cameras get a tile. Runs only when the map settles. */
   const recompute = useCallback(() => {
     const map = mapRef.current;
-    if (!map || !active || map.getZoom() < MIN_ZOOM) {
+    if (!map || !active || map.getZoom() < from) {
       setCams(prev => (prev.length ? [] : prev));
       return;
     }
@@ -403,7 +432,7 @@ function CctvPreviews({ mapRef, active, onOpen }: {
       const same = prev.length === picked.length && prev.every((p, i) => p.id === picked[i].cam.id);
       return same ? prev : picked.map(p => p.cam);
     });
-  }, [mapRef, active]);
+  }, [mapRef, active, from]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -456,16 +485,17 @@ function CctvPreviews({ mapRef, active, onOpen }: {
   if (!cams.length) return null;
 
   return (
-    <div className="pointer-events-none absolute inset-0 z-[40] overflow-hidden">
+    // Without menus the page hides all that is not marked to stay (globals.css, data-chrome-keep).
+    <div data-chrome-keep={plain ? true : undefined} className="pointer-events-none absolute inset-0 z-[40] overflow-hidden">
       {cams.map(cam => (
         <div
           key={cam.id}
           ref={el => { nodes.current.set(cam.id, el); }}
           data-flip="above"
-          className="pointer-events-auto absolute left-0 top-0 will-change-transform"
+          className={`${plain ? '' : 'pointer-events-auto '}absolute left-0 top-0 will-change-transform`}
           style={{ width: TILE_W }}
         >
-          <Tile cam={cam} onOpen={onOpen} />
+          {plain ? <PlainTile cam={cam} look={plain} /> : <Tile cam={cam} onOpen={onOpen} />}
           <Connector />
         </div>
       ))}
