@@ -424,8 +424,8 @@ export const OSIRIS_LAYERS: readonly OsirisRow[] = [
   {
     id: 'maritime', kind: 'osiris', doorKey: 'maritime', status: 'live',
     name: 'Ships and ports', credentialEnv: 'AIS_API_KEY',
-    words: 'Vessels under way, drawn together with the world major ports and chokepoints.',
-    source: 'aisstream.io for the vessels. The ports and chokepoints are NOT a feed: they are a hand-written constant in this repo (api/maritime/route.ts:9) with no upstream and no licence on any row.',
+    words: 'The great sea lanes of the world drawn together with the ports and the narrow straits that they join. Ships under way need a key.',
+    source: 'aisstream.io for the vessels. The ports and chokepoints are NOT a feed: they are a hand-written constant in this repo (api/maritime/route.ts:9) with no upstream and no licence on any row. The sea lanes are no feed either: public/data/sea-lanes.json, each one worked out round the land from port to port (src/lib/sea-lanes.ts). No line is the track of a ship.',
     cadence: 'Once when the layer opens, then every 10 seconds (page.tsx:842).',
     licence: LICENCE_NOT_READ, sourceUrl: 'https://aisstream.io/',
   },

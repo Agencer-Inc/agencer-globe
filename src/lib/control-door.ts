@@ -1215,6 +1215,10 @@ export interface DoorOptions {
   readContext: () => DoorContext;
   /** `answer`: with `picture` alone, whose answer the map makes. */
   apply: (command: Command, answer?: Answer) => void;
+  /** Orders that the page before this one had carried out: once more, before anybody is heard (lib/kept-stand.ts). */
+  first?: readonly Command[];
+  /** Told of each order once it has been carried out. */
+  taken?: (command: Command) => void;
   /** Defaults to the window's own search string. */
   search?: string;
 }
@@ -1278,6 +1282,11 @@ export function installControlDoor(win: Window, opts: DoorOptions): () => void {
   let flushScheduled = false;
   let stopped = false;
 
+  for (const command of opts.first ?? []) {
+    opts.apply(command);
+    opts.taken?.(command);
+  }
+
   const flush = () => {
     flushScheduled = false;
     if (stopped) return;
@@ -1285,6 +1294,7 @@ export function installControlDoor(win: Window, opts: DoorOptions): () => void {
       const answer = answers.get(command);
       if (answer) opts.apply(command, answer);
       else opts.apply(command);
+      opts.taken?.(command);
     }
   };
 

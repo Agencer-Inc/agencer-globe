@@ -1,5 +1,6 @@
 import type { DrawnShape } from './draw';
 import type { AoiReport } from './aoi';
+import { isDoorOpen } from './control-door';
 
 /**
  * OSIRIS — AOI persistence and export
@@ -77,6 +78,21 @@ export function contentsToCSV(shape: DrawnShape, report: AoiReport): string {
 /* ── Persistence ────────────────────────────────────────────────────────── */
 
 export const STORAGE_KEY = 'osiris.aoi.shapes.v1';
+
+/**
+ * Where the drawn areas are kept for the next visit: the browser's own store, for
+ * somebody who draws here by hand. While the app holds the page (control-door.ts)
+ * it is the store of this window, which is gone with it. On the disk each line that
+ * the app ever drew came back whenever the globe opened anew, days later, and a way
+ * from his home stayed there for good. What an older page has left there goes.
+ */
+export function shapeStore(win: Window = window): Storage | null {
+  try {
+    if (!isDoorOpen(win.location.search)) return win.localStorage;
+    win.localStorage.removeItem(STORAGE_KEY);
+    return win.sessionStorage;
+  } catch { return null; /* storage unavailable: nothing is kept */ }
+}
 
 /** Only what is needed to rebuild a shape; derived values are recomputed. */
 interface StoredShape {

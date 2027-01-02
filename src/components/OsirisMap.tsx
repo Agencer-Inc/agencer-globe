@@ -19,19 +19,24 @@ import { applyMapProjection } from '@/lib/map-projection';
 import { inkOnGround, lookFromAddress, menusOff, mix, type Look } from '@/lib/look';
 import { routeTileRequest, tileProxyEnabled } from '@/lib/tile-request';
 import { basemapNetwork, basemapSource, basemapStyle, handOverToCarto, wearBasemap } from '@/lib/basemap';
+import { leastZoom } from '@/lib/whole-sphere';
 import { showRelief } from '@/lib/relief';
 import { BUILDINGS_FROM, buildingColour } from '@/lib/buildings';
 import { seeFromTheSide, type Tilt } from '@/lib/stand-up';
 import { createGlobeEdge } from '@/lib/globe-edge';
 import { pictureOf } from '@/lib/map-picture';
+import { CREDIT_MARK, installAlong } from '@/lib/along';
+import { isNamedAtItsEnds } from '@/lib/line-name';
+import { beginsAt, cameraOf, keptStand } from '@/lib/kept-stand';
 import { dataInk, dressData, dressPopup } from '@/lib/data-ink';
+import { laneCard, lanesHere, type SeaLane } from '@/lib/sea-lanes';
 import { creditsOn, genericLayers, popupLayers, popupLayerIds } from '@/lib/layers-catalog';
 import { EACH_PLANE_FROM, ONE_OF } from '@/lib/in-view';
 import {
   paintIds, paintLayerIds, circlePaint, labelLayout, labelPaint, rowsToFeatureCollection,
 } from '@/lib/layer-paint';
 import { popupHtml, type PopupSpec } from '@/lib/layer-popup';
-import type { Answer, DroppedPin } from '@/lib/control-door';
+import { parseAllowedOrigins, type Answer, type DroppedPin } from '@/lib/control-door';
 import { PlaceTags, isTagged } from '@/lib/place-tags';
 
 /** The catalogue fields the satellite layer and its popup actually read. */
@@ -312,6 +317,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     if (!containerRef.current || mapRef.current) return;
     
     const container = containerRef.current;
+    const least = () => leastZoom(container.clientWidth, container.clientHeight);
     maplibregl.setWorkerUrl(`/vendor/maplibre/${maplibregl.getVersion()}/maplibre-gl-worker.mjs`);
     const baseOptions = {
       container,
@@ -324,7 +330,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
          globe an answer gets performed on, so it opens as a globe and waits to
          be told where to look. 1.8 is just above minZoom, which frames the
          sphere without clipping it. */
-      center: [10, 20] as [number, number], zoom: 1.8, minZoom: 1.5, maxZoom: 18,
+      center: [10, 20] as [number, number], zoom: Math.min(1.8, least() + 0.3), minZoom: least(), maxZoom: 18,
       attributionControl: false as const,
       maxPitch: 85,
       // CARTO tiles: the browser fetches them itself unless NEXT_PUBLIC_TILE_PROXY=1
@@ -362,6 +368,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       }
     }
     if (!map) return;
+    map.on('resize', () => map.setMinZoom(least()));
 
     // CARTO's land shows square by square, where its tiles land; the pack's shows elsewhere.
     handOverToCarto(map);
@@ -406,7 +413,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       createDot(map, 'dot-fire', isGhost ? phantomPurple : '#E65100', 10);
       createDot(map, 'dot-cctv', cameraColor, 10);
 
-      const sources = ['flights','military','jets','private-fl','satellites','earthquakes','gdelt','day-night','cctv','fires','weather','infrastructure','maritime','maritime-choke','maritime-ships','live-news','conflict-zones', 'war-alerts-targets', 'war-alerts-lines', 'balloons', 'radiation', 'ip-sweep-devices', 'ip-sweep-pulse', 'ip-sweep-connections', 'scan-targets', 'sdk-entities', 'sdk-links', 'malware-nodes', 'malware-new', 'network-mesh', 'cyber-arcs', 'cyber-heads', 'cyber-impacts', 'gdelt-events', 'cf-outages', 'cf-attacks'];
+      const sources = ['flights','military','jets','private-fl','satellites','earthquakes','gdelt','day-night','cctv','fires','weather','infrastructure','sea-lanes','maritime','maritime-choke','maritime-ships','live-news','conflict-zones', 'war-alerts-targets', 'war-alerts-lines', 'balloons', 'radiation', 'ip-sweep-devices', 'ip-sweep-pulse', 'ip-sweep-connections', 'scan-targets', 'sdk-entities', 'sdk-links', 'malware-nodes', 'malware-new', 'network-mesh', 'cyber-arcs', 'cyber-heads', 'cyber-impacts', 'gdelt-events', 'cf-outages', 'cf-attacks'];
       sources.forEach(s => map.addSource(s, { type: 'geojson', data: EMPTY_FC }));
 
       // ── FLIGHT ROUTE VISUALIZATION SOURCES & LAYERS ──
@@ -685,6 +692,23 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
         map.addLayer(satLayerRef.current as any);
       }
 
+      // The great sea lanes lie under the ports that they join: a line as thick as what goes there, and where several share one water they add up
+      const laneInk = ['match', ['get','what'], 'oil','#E65100', 'ore','#B0BEC5', 'grain','#F9A825', '#26C6DA'] as any;
+      map.addLayer({ id: 'lane-glow', type: 'line', source: 'sea-lanes', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
+        'line-color': laneInk, 'line-opacity': 0.07, 'line-blur': 3,
+        'line-width': ['interpolate',['linear'],['zoom'], 1,['*',3,['get','thick']], 5,['*',6,['get','thick']]],
+      }});
+      map.addLayer({ id: 'lane-line', type: 'line', source: 'sea-lanes', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
+        'line-color': laneInk, 'line-opacity': 0.55,
+        'line-width': ['interpolate',['linear'],['zoom'], 1,['*',0.5,['get','thick']], 5,['*',1.1,['get','thick']]],
+      }});
+      // as wide as a finger, and nothing to see of it: a line of two dots is hard to touch
+      map.addLayer({ id: 'lane-touch', type: 'line', source: 'sea-lanes', paint: { 'line-color': laneInk, 'line-opacity': 0.01, 'line-width': 16 } });
+      map.addLayer({ id: 'lane-name', type: 'symbol', source: 'sea-lanes', minzoom: 3.4, layout: {
+        'symbol-placement': 'line', 'symbol-spacing': 420, 'text-field': ['concat', ['get','from'], ' to ', ['get','to']], 'text-size': 9, 'text-font': ['Open Sans Regular'],
+        'text-offset': [0, 0.9], 'text-allow-overlap': false,
+      }, paint: { 'text-color': laneInk, 'text-halo-color': '#000', 'text-halo-width': 1, 'text-opacity': 0.7 }});
+
       // Maritime — ports & naval bases — ocean teal
       map.addLayer({ id: 'maritime-glow', type: 'circle', source: 'maritime', paint: {
         'circle-radius': ['interpolate',['linear'],['zoom'], 1,6, 5,12, 10,20],
@@ -906,6 +930,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     };
     map.on('load', reportCamera);
     map.on('moveend', reportCamera);
+    map.on('moveend', () => keptStand().rests(cameraOf(map)));
     map.on('idle', reportCamera);
     reportCamera();
 
@@ -1083,7 +1108,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     // Layers with their own click handlers. The satellite pick defers to
     // these, and to nothing else — the basemap is not a click target.
     const CLICKABLE_LAYERS = new Set(['conflict-icons','cctv-dots','eq-circles','fires-heat',
-      'gdelt-dots','weather-dots','infra-dots','maritime-dots','choke-dots','news-dots',
+      'gdelt-dots','weather-dots','infra-dots','maritime-dots','choke-dots','lane-touch','news-dots',
       'balloon-dots','rad-dots','ship-dots','sweep-device-dots','scan-targets-dots',
       'sdk-sea','sdk-air','sdk-intel','malware-dots','cyber-heads','gdelt-events-dots',
       'cf-outage-dots','cf-attack-dots','flight-dots','military-dots','jet-dots','private-dots']);
@@ -1411,7 +1436,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     });
 
     // ── Generic hover for clickables ──
-    ['conflict-icons','cctv-dots','eq-circles','fires-heat','gdelt-dots','weather-dots','infra-dots','maritime-dots','choke-dots','news-dots','balloon-dots','rad-dots','ship-dots','sweep-device-dots','scan-targets-dots','sdk-sea','sdk-sea-glow','sdk-sea-atmo','sdk-air','sdk-air-glow','sdk-air-atmo','sdk-intel','sdk-intel-glow','sdk-intel-atmo','malware-dots','cyber-heads','gdelt-events-dots','cf-outage-dots','cf-attack-dots'].forEach(layer => {
+    ['conflict-icons','cctv-dots','eq-circles','fires-heat','gdelt-dots','weather-dots','infra-dots','maritime-dots','choke-dots','lane-touch','news-dots','balloon-dots','rad-dots','ship-dots','sweep-device-dots','scan-targets-dots','sdk-sea','sdk-sea-glow','sdk-sea-atmo','sdk-air','sdk-air-glow','sdk-air-atmo','sdk-intel','sdk-intel-glow','sdk-intel-atmo','malware-dots','cyber-heads','gdelt-events-dots','cf-outage-dots','cf-attack-dots'].forEach(layer => {
       map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer'; });
       map.on('mouseleave', layer, () => { map.getCanvas().style.cursor = ''; });
     });
@@ -1638,6 +1663,12 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
         <div style="font-size:9px;color:#aaa;">Traffic: <span style="color:#fff;">${p.traffic}</span></div>
         <div style="font-size:9px;color:#aaa;">Risk: <span style="color:${riskCol};font-weight:bold;">${p.risk}</span></div>
       </div>`);
+    });
+
+    // ── A sea lane: from where to where, and what goes there. A port or a strait on the same spot has its own card. ──
+    map.on('click', 'lane-touch', e => {
+      if (!e.features?.length || map.queryRenderedFeatures(e.point, { layers: ['maritime-dots','choke-dots','ship-dots'] }).length > 0) return;
+      popup([e.lngLat.lng, e.lngLat.lat], laneCard(lanesHere(e.features.map(f => f.properties as SeaLane)), pStyle));
     });
 
     // ── Live News (opens feed viewer) ──
@@ -2096,6 +2127,11 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
 
   useEffect(() => {
     if (!mapReady) return;
+    setGeo('sea-lanes', activeLayers.maritime && data.sea_lanes ? data.sea_lanes : []);
+  }, [mapReady, data.sea_lanes, activeLayers.maritime, setGeo]);
+
+  useEffect(() => {
+    if (!mapReady) return;
     setGeo('balloons', activeLayers.balloons && data.balloons ? data.balloons.map((b: any) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [b.lng, b.lat] }, properties: { callsign: b.callsign, type: b.type, status: b.status, altitude: b.altitude, speed: b.speed, verticalRate: b.verticalRate, temperature: b.temperature, color: b.color } })) : []);
   }, [mapReady, data.balloons, activeLayers.balloons, setGeo]);
 
@@ -2247,6 +2283,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     setVis(['maritime-glow','maritime-dots','maritime-label'], activeLayers.maritime);
     setVis(['choke-glow','choke-dots','choke-label'], activeLayers.maritime);
     setVis(['ship-dots','ship-label'], activeLayers.maritime);
+    setVis(['lane-glow','lane-line','lane-touch','lane-name'], activeLayers.maritime);
     setVis(['news-glow','news-dots','news-label'], activeLayers.live_news);
     // No layer id asks for these, so a page that shows only what was asked for shows none.
     setVis(['conflict-icons'], !noMenus && activeLayers.conflict_zones !== false);
@@ -2379,7 +2416,12 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     }
     // After the first setup has started its tilt, the map's next idle is the
     // globe settled: only then may the parent's held verbs move the camera.
-    armSettledOnce(map, settledArmedRef, onSettled);
+    armSettledOnce(map, settledArmedRef, () => {
+      // Where the page before this one stood (lib/kept-stand.ts), and not before now: the map is there without the net only as long as it is far away.
+      const begins = beginsAt();
+      if (begins !== null) map.jumpTo(begins);
+      onSettled?.();
+    });
   }, [mapReady, projection, terrainEnabled, onSettled, lookNow]);
 
   // The app's look changed under a running map (set_look): only colours move, so the
@@ -2407,6 +2449,15 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       () => pictureAsk.answer({ picture: null }),
     );
   }, [mapReady, pictureAsk]);
+
+  // His iPad shows the globe as small pictures of this page, and hands his finger back (lib/along.ts).
+  useEffect(() => {
+    if (!mapReady || !mapRef.current) return;
+    return installAlong(window, mapRef.current, {
+      allowedOrigins: parseAllowedOrigins(process.env.NEXT_PUBLIC_CONTROL_ORIGINS),
+      ground: () => lookNow().worn?.ground ?? '#0C0D11',
+    });
+  }, [mapReady, lookNow]);
 
   // Terrain loads only at regional zooms; globe overview stays inexpensive.
   useEffect(() => {
@@ -2725,6 +2776,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
   }, [mapReady, openFeature, data, onFeatureOpen, noMenus]);
 
   // ── DRAWN POLYGONS ──
+  const droppedPins: Map<string, DroppedPin> | null = data?.droppedPins instanceof Map ? data.droppedPins : null;
   useEffect(() => {
     if (!mapReady || !mapRef.current) return;
     const map = mapRef.current;
@@ -2757,7 +2809,9 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
         ring.reduce((s: number, c: number[]) => s + c[0], 0) / ring.length,
         ring.reduce((s: number, c: number[]) => s + c[1], 0) / ring.length,
       ] : [0, 0];
-      const labelFC = { type: 'FeatureCollection' as const, features: [{ type: 'Feature' as const, properties: { name: poly.name }, geometry: { type: 'Point' as const, coordinates: centroid } }] };
+      // A line between two named pins is named by them (lib/line-name.ts).
+      const isNamed = geom?.type === 'LineString' && isNamedAtItsEnds(ring, droppedPins?.values() ?? []);
+      const labelFC = { type: 'FeatureCollection' as const, features: isNamed ? [] : [{ type: 'Feature' as const, properties: { name: poly.name }, geometry: { type: 'Point' as const, coordinates: centroid } }] };
 
       if (!map.getSource(sourceId)) {
         map.addSource(sourceId, { type: 'geojson', data: poly.geojson });
@@ -2780,13 +2834,12 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
         map.addLayer({ id: labelLayerId, type: 'symbol', source: `${sourceId}-label`, layout: { 'text-field': ['get', 'name'], 'text-size': 11, 'text-allow-overlap': true, 'text-ignore-placement': true }, paint: { 'text-color': poly.color, 'text-halo-color': '#000000', 'text-halo-width': 2 } });
       }
     });
-  }, [mapReady, drawnPolygons]);
+  }, [mapReady, drawnPolygons, droppedPins]);
 
   // ── DROPPED PINS ──
   // The control door's drop_pin, kept by the page in its data store as a Map by
   // id. One source for every pin: an empty Map draws none, so a clear lifts them.
   // A pin with a tag is no dot with a name: it stands as a tag that he can click.
-  const droppedPins: Map<string, DroppedPin> | null = data?.droppedPins instanceof Map ? data.droppedPins : null;
   const placeTags = useRef<PlaceTags | null>(null);
   useEffect(() => {
     if (!mapReady || !mapRef.current) return;
@@ -2815,7 +2868,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       map.addLayer({ id: 'dropped-pins-dot', type: 'circle', source: 'dropped-pins', paint: { 'circle-radius': 6, 'circle-color': '#00E5FF', 'circle-stroke-color': '#FFFFFF', 'circle-stroke-width': 2 } });
     }
     if (!map.getLayer('dropped-pins-label')) {
-      map.addLayer({ id: 'dropped-pins-label', type: 'symbol', source: 'dropped-pins', layout: { 'text-field': ['get', 'label'], 'text-size': 11, 'text-offset': [0, 1.2], 'text-anchor': 'top', 'text-allow-overlap': true, 'text-ignore-placement': true }, paint: { 'text-color': '#00E5FF', 'text-halo-color': '#000000', 'text-halo-width': 2 } });
+      map.addLayer({ id: 'dropped-pins-label', type: 'symbol', source: 'dropped-pins', layout: { 'text-field': ['get', 'label'], 'text-size': 13, 'text-font': ['Open Sans Bold'], 'text-offset': [0, 0.9], 'text-anchor': 'top', 'text-allow-overlap': true }, paint: { 'text-color': '#00E5FF', 'text-halo-color': '#000000', 'text-halo-width': 2 } });
     }
   }, [mapReady, droppedPins, onPinPicked]);
 
@@ -3398,6 +3451,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
         // The one line the map's owner asks for. The page with its menus shows none, as before.
         <div
           data-chrome-keep
+          {...{ [CREDIT_MARK]: '' }}
           className="absolute bottom-2 right-3 z-[1] pointer-events-none select-none text-[9px] leading-none"
           style={{ color: worn ? mix(inkOnGround(worn), worn.ground, 0.45) : '#8A8A90' }}
         >

@@ -7,6 +7,7 @@ import { Layers, BarChart3, Newspaper, Search, X, Globe, MapPinned, Route, Radar
 import { type TerrainStatus } from '@/lib/map-terrain';
 import { loadCameraCatalog, mergeCameraCatalog } from '@/lib/camera-catalog';
 import { announceDoorReady, announcePicked, installControlDoor, parseAllowedOrigins, type Answer, type Command as ControlCommand, type DroppedPin } from '@/lib/control-door';
+import { keptStand } from '@/lib/kept-stand';
 import { type Bbox } from '@/lib/earth/places';
 import { DEFAULT_ACTIVE_LAYERS, genericLayers } from '@/lib/layers-catalog';
 import { buildPaneReport } from '@/lib/pane-state';
@@ -49,7 +50,7 @@ const DrawHud = dynamic(() => import('@/components/DrawHud'), { ssr: false });
 import { toShape, toDrawResult, queryRing, type DrawMode, type DrawnShape, type DrawProgress, type DrawResult } from '@/lib/draw';
 import { selectInPolygon } from '@/lib/aoi';
 import { diffSweep, appendEvents, type WatchBaseline, type WatchEvent } from '@/lib/watch';
-import { STORAGE_KEY, serializeShapes, deserializeShapes, shapesToGeoJSON, downloadFile } from '@/lib/aoi-export';
+import { STORAGE_KEY, serializeShapes, deserializeShapes, shapeStore, shapesToGeoJSON, downloadFile } from '@/lib/aoi-export';
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(false);
   useEffect(() => {
@@ -505,6 +506,9 @@ export default function Dashboard() {
     if (typeof window === 'undefined') return;
     return installControlDoor(window, {
       allowedOrigins: parseAllowedOrigins(process.env.NEXT_PUBLIC_CONTROL_ORIGINS),
+      // A page of the globe that goes on where the one before it stood (lib/kept-stand.ts).
+      first: keptStand().began?.orders,
+      taken: command => keptStand().taken(command),
       readContext: () => {
         const cameras = dataRef.current?.cameras as Array<{ id: string | number }> | undefined;
         return {
@@ -760,13 +764,13 @@ export default function Dashboard() {
   // operator will not trust the tool with.
   useEffect(() => {
     try {
-      const restored = deserializeShapes(localStorage.getItem(STORAGE_KEY));
+      const restored = deserializeShapes(shapeStore()?.getItem(STORAGE_KEY) ?? null);
       if (restored.length) setDrawnPolygons(restored);
     } catch { /* storage unavailable — start empty */ }
   }, []);
 
   useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEY, serializeShapes(drawnPolygons)); } catch { /* quota or private mode */ }
+    try { shapeStore()?.setItem(STORAGE_KEY, serializeShapes(drawnPolygons)); } catch { /* quota or private mode */ }
   }, [drawnPolygons]);
 
   // ── Tripwires ──
@@ -1083,6 +1087,14 @@ export default function Dashboard() {
     if (activeLayers.maritime && !layerFetchedRef.current.has('maritime')) {
       fetchEndpoint('/api/maritime', d => ({ maritime_ports: d.ports, maritime_chokepoints: d.chokepoints, maritime_ships: d.ships }));
       layerFetchedRef.current.add('maritime');
+    }
+    // The great sea lanes that join those ports: a file of this repo (public/data/sea-lanes.json), so nobody outside is asked.
+    if (activeLayers.maritime && !layerFetchedRef.current.has('sea_lanes')) {
+      layerFetchedRef.current.add('sea_lanes');
+      fetch('/data/sea-lanes.json').then(res => (res.ok ? res.json() : Promise.reject(new Error(String(res.status))))).then(lanes => {
+        dataRef.current = { ...dataRef.current, sea_lanes: lanes.features };
+        setDataVersion(v => v + 1);
+      }).catch(() => { layerFetchedRef.current.delete('sea_lanes'); console.warn('Sea lanes fetch failed'); });
     }
     // Balloons
     if (activeLayers.balloons && !layerFetchedRef.current.has('balloons')) {
